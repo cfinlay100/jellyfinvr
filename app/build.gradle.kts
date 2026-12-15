@@ -5,6 +5,10 @@ plugins {
 }
 
 android {
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all { it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2") }
+    }
     namespace = "dev.jellyfinvr"
     compileSdk = 36
     defaultConfig {
@@ -29,8 +33,11 @@ dependencies {
     implementation("com.meta.spatial:meta-spatial-sdk-vr:0.15.0")
     implementation("com.meta.spatial:meta-spatial-sdk-toolkit:0.15.0")
     implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("org.json:json:20250517")
+    testImplementation("org.robolectric:robolectric:4.16.1")
     testImplementation("junit:junit:4.13.2")
 }

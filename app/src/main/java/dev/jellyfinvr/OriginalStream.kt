@@ -15,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 /** Expose one original Jellyfin file to both decoders without putting a token in their URLs. */
-class OriginalStream(server: String, item: String, token: String) : Closeable {
+class OriginalStream(server: String, item: String, token: String, deviceId: String = "quest-spike") : Closeable {
     private val request: Request
     private val client = OkHttpClient.Builder()
         .followRedirects(false)
@@ -33,11 +33,12 @@ class OriginalStream(server: String, item: String, token: String) : Closeable {
         require(base.username.isEmpty() && base.password.isEmpty() && base.query == null && base.fragment == null)
         val id = item.replace("-", "")
         require(id.matches(Regex("[0-9a-fA-F]{32}")))
+        require(deviceId.matches(Regex("[a-zA-Z0-9._~-]{1,512}")))
         require(token.matches(Regex("[a-zA-Z0-9._~-]{1,512}")))
         val upstream = base.newBuilder().addPathSegments("Videos/$id/stream")
             .addQueryParameter("Static", "true").build()
         request = Request.Builder().url(upstream)
-            .header("Authorization", """MediaBrowser Client="JellyfinVR", Device="Quest", DeviceId="quest-spike", Version="0.1", Token="$token"""".trim())
+            .header("Authorization", """MediaBrowser Client="JellyfinVR", Device="Quest", DeviceId="$deviceId", Version="0.1", Token="$token"""".trim())
             .header("Accept-Encoding", "identity").build()
         listener = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
         url = "http://127.0.0.1:${listener.localPort}$path"

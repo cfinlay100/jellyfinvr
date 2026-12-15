@@ -1,8 +1,10 @@
 package dev.jellyfinvr
 
 import android.app.Activity
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.net.Uri
+import android.view.Gravity
 import android.view.Surface
 import android.view.View
 import android.widget.Button
@@ -10,90 +12,244 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.media3.common.text.Cue
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.Closeable
 import java.io.File
+import java.util.Locale
+import kotlin.concurrent.thread
 
 class PlaybackController(private val activity: Activity) {
+    var onReported: () -> Unit = {}
+    var onAspect: (Float) -> Unit = {}
     var onSubtitle: (List<Cue>) -> Unit = {}
+
+    /**
+     * Opens a server-converted HLS stream for a library item. Returns the stream to close when
+     * playback stops, and its credential-free loopback `.m3u8` URL. Called off the main thread.
+     * While it is null the Compatibility button stays hidden; it is never used automatically.
+     */
+    var compatibility: ((Account, String) -> Pair<Closeable, String>)? =
+        { account, itemId -> CompatibilityStream(account, itemId).let { it to it.url } }
+        set(value) {
+            field = value
+            activity.runOnUiThread { if (built) refreshButtons() }
+        }
+
+    private var reporter: ProgressReporter? = null
     private var engine: Engine? = null
-    private var stream: OriginalStream? = null
+    private var stream: Closeable? = null
     private var screen: Surface? = null
     private var closed = false
     private var releasing = false
     private var pendingStart: Boolean? = null
+    /** A compatibility stream is being opened off the main thread for the current generation. */
+    private var opening = false
     private var generation = 0
-    private var clip = "reference"
+    private var clip = "demo"
+    private data class Selection(val account: Account, val title: Title, val startMs: Long)
+    private var selection: Selection? = null
+    private var mpvPreferred = false
+    private var compat = false
+    private var speed = 1f
+    private var ended = false
+    private var failureShown = false
+    private var lastPositionMs = 0L
+    /** Lab clips start from the beginning, except when scrubbing a finished clip. */
+    private var labStartMs = 0L
+    private var built = false
+    private lateinit var inputs: LinearLayout
+    private lateinit var heading: TextView
+    private lateinit var sourceButton: Button
+    private lateinit var clipButton: Button
+    private lateinit var media3Button: Button
+    private lateinit var mpvButton: Button
+    private lateinit var compatButton: Button
+    private lateinit var playButton: Button
+    private lateinit var speedButton: Button
+    private lateinit var timeline: Timeline
     private var remote = false
-    private val status = TextView(activity).apply {
+    private val notice = TextView(activity).apply {
         textSize = 17f
-        setTextColor(Color.WHITE)
+        setTextColor(Color.rgb(255, 196, 92))
+        visibility = View.GONE
+    }
+    private val status = TextView(activity).apply {
+        textSize = 13f
+        setTextColor(Color.rgb(196, 204, 212))
+        maxLines = 7
         text = "Preparing video surface…"
     }
 
-    private fun LinearLayout.button(label: String, action: Button.() -> Unit) {
-        addView(Button(activity).apply {
+    private fun dp(value: Int) = (value * activity.resources.displayMetrics.density).toInt()
+
+    private fun LinearLayout.button(label: String, weight: Float = 1f, action: Button.() -> Unit): Button =
+        Button(activity).apply {
+            setTextColor(Color.WHITE)
+            backgroundTintList = ColorStateList.valueOf(IDLE)
             text = label
+            textSize = 16f
             isAllCaps = false
+            maxLines = 1
+            minWidth = 0
+            minimumWidth = 0
             setOnClickListener { action() }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-    }
+        }.also { addView(it, LinearLayout.LayoutParams(0, dp(56), weight).apply { setMargins(dp(2), 0, dp(2), 0) }) }
 
     private fun LinearLayout.row(block: LinearLayout.() -> Unit) {
-        addView(LinearLayout(activity).apply(block))
+        addView(LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            block()
+        })
     }
 
     private val panel by lazy {
         ScrollView(activity).apply {
             addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                row {
-                    button("Reference") {
-                        stop()
-                        clip = if (clip == "reference") "remux" else "reference"
-                        text = clip.replaceFirstChar { it.uppercase() }
-                    }
-                    button("Local file") {
-                        stop()
-                        remote = !remote
-                        text = if (remote) "Jellyfin" else "Local file"
-                    }
-                    button("Start Media3") { start(false) }
-                    button("Start mpv") { start(true) }
+                heading = TextView(activity).apply {
+                    setTextColor(Color.rgb(114, 234, 221))
+                    textSize = 21f
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
                 }
+                addView(heading)
                 row {
-                    button("Play / pause") { engine?.toggle() }
-                    button("−10 s") { engine?.seekBy(-10) }
-                    button("+10 s") { engine?.seekBy(10) }
+                    inputs = LinearLayout(activity).apply {
+                        clipButton = button("Demo") {
+                            stop()
+                            clip = when (clip) {
+                                "demo" -> "reference"
+                                "reference" -> "remux"
+                                else -> "demo"
+                            }
+                            if (clip == "demo") remote = false
+                            sourceButton.text = if (remote) "Jellyfin" else "Local file"
+                            text = clip.replaceFirstChar { it.uppercase() }
+                        }
+                        sourceButton = button("Local file") {
+                            if (clip == "demo") {
+                                clip = "reference"
+                                clipButton.text = "Reference"
+                            }
+                            stop()
+                            remote = !remote
+                            text = if (remote) "Jellyfin" else "Local file"
+                        }
+                    }
+                    addView(inputs, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f))
+                    media3Button = button("Media3") { start(false) }
+                    mpvButton = button("mpv") { start(true) }
+                    compatButton = button("Compatibility", 1.4f) {
+                        compat = !compat
+                        start(mpvPreferred)
+                    }
+                }
+                timeline = Timeline(activity, ::scrub).apply { setPadding(dp(4), dp(6), dp(4), dp(6)) }
+                addView(timeline)
+                row {
+                    button("−10 s") { skip(-10) }
+                    playButton = button("Play", 1.2f) { togglePlay() }
+                    button("+10 s") { skip(10) }
+                    button("Slower") { changeSpeed(PlaybackUi.slower(speed)) }
+                    speedButton = button("1×", 0.8f) { changeSpeed(1f) }
+                    button("Faster") { changeSpeed(PlaybackUi.faster(speed)) }
                     button("Audio") { engine?.cycleAudio() }
-                    button("Subtitles") { engine?.cycleSubtitle() }
+                    button("Subtitles", 1.2f) { engine?.cycleSubtitle() }
                     button("Stop") { stop() }
                 }
+                addView(notice)
                 addView(status)
             })
+            built = true
+            refreshButtons()
         }
     }
 
     fun controls(): View = panel
 
+    fun openTitle(account: Account, title: Title, resume: Boolean) {
+        controls()
+        stop()
+        selection = Selection(account, title, if (resume) title.resumeMs else 0)
+        compat = false
+        inputs.visibility = View.GONE
+        heading.text = title.name
+        start(mpvPreferred)
+    }
+
+    fun lab(demo: Boolean) {
+        controls()
+        stop()
+        selection = null
+        compat = false
+        labStartMs = 0
+        inputs.visibility = View.VISIBLE
+        heading.text = "Playback lab"
+        refreshButtons()
+        if (demo) {
+            clip = "demo"
+            remote = false
+            clipButton.text = "Demo"
+            sourceButton.text = "Local file"
+            start(false)
+        }
+    }
+
+    fun back() {
+        stop()
+        selection = null
+        compat = false
+        showNotice(null)
+        if (built) refreshButtons()
+    }
+
     fun surface(surface: Surface?) = activity.runOnUiThread {
         if (!closed && screen !== surface) {
+            // Carry what was playing (or about to) over to a replacement surface.
+            val waiting = pendingStart ?: if (engine != null || opening) mpvPreferred else null
             screen = surface
             stop()
+            if (surface?.isValid == true && waiting != null) start(waiting)
         }
     }
 
     private fun start(useMpv: Boolean) {
         stop()
         if (closed) return
-        if (releasing) {
+        mpvPreferred = useMpv
+        failureShown = false
+        showNotice(null)
+        val item = selection
+        if (built) {
+            refreshButtons()
+            timeline.update(item?.startMs ?: labStartMs, item?.title?.durationMs ?: 0)
+            playButton.text = "Pause"
+        }
+        if (releasing || screen?.isValid != true) {
             pendingStart = useMpv
             return
         }
         val target = screen?.takeIf { it.isValid } ?: return
         val current = generation
-        val name = if (useMpv) "mpv" else "Media3"
+        val name = engineName(useMpv)
         status.text = "Starting $name…"
+        if (item != null && compat) {
+            openCompatibility(item, useMpv, target, current)
+            return
+        }
         val source = try {
-            if (remote) {
+            if (item != null) {
+                val a = item.account
+                val relay = OriginalStream(a.server, item.title.id, a.token, a.deviceId)
+                stream = relay
+                Uri.parse(relay.url)
+            } else if (clip == "demo") {
+                val file = File(activity.cacheDir, "check.mkv")
+                activity.assets.open("check.mkv").use { input ->
+                    file.outputStream().use { output -> input.copyTo(output) }
+                }
+                Uri.fromFile(file)
+            } else if (remote) {
                 val config = File(activity.filesDir, "session").readLines()
                 val id = config[if (clip == "reference") 1 else 2]
                 val relay = OriginalStream(config[0], id, config[3])
@@ -105,14 +261,159 @@ class PlaybackController(private val activity: Activity) {
                 Uri.fromFile(file)
             }
         } catch (_: Exception) {
-            status.text = if (remote) "Check the Jellyfin session setup." else "Load $clip.mkv with the setup script."
+            status.text = if (remote || item != null) "Check the Jellyfin session setup." else "Load $clip.mkv with the setup script."
+            if (built) playButton.text = "Play"
             return
         }
+        launch(useMpv, source, target, item, current)
+    }
+
+    /** The factory may talk to the server, so it runs off the main thread; stale results are closed. */
+    private fun openCompatibility(item: Selection, useMpv: Boolean, target: Surface, current: Int) {
+        val factory = compatibility
+        if (factory == null) {
+            compat = false
+            refreshButtons()
+            showNotice("Compatibility playback isn't available in this build.")
+            playButton.text = "Play"
+            return
+        }
+        opening = true
+        status.text = "Asking the server for a compatibility stream…"
+        thread(name = "compatibility-open", isDaemon = true) {
+            val opened = try {
+                factory(item.account, item.title.id)
+            } catch (_: Exception) {
+                null
+            }
+            activity.runOnUiThread {
+                val stale = closed || current != generation
+                val url = opened?.second
+                when {
+                    stale -> opened?.first?.let(::closeQuietly)
+                    opened == null || url == null || !PlaybackUi.loopbackPlaylist(url) -> {
+                        opened?.first?.let(::closeQuietly)
+                        opening = false
+                        playButton.text = "Play"
+                        status.text = "Compatibility stream unavailable."
+                        showNotice("The server couldn't prepare a compatibility stream. Check the connection, or try Original.")
+                    }
+                    !target.isValid || screen !== target -> {
+                        closeQuietly(opened.first)
+                        opening = false
+                        pendingStart = useMpv
+                    }
+                    else -> {
+                        opening = false
+                        stream = opened.first
+                        launch(useMpv, Uri.parse(url), target, item, current)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun launch(useMpv: Boolean, source: Uri, target: Surface, item: Selection?, current: Int) {
+        val name = engineName(useMpv)
         val update: (String) -> Unit = { if (current == generation) status.text = "$name · $it" }
         val captions: (List<Cue>) -> Unit = { if (current == generation) onSubtitle(it) }
-        engine = if (useMpv) MpvEngine(activity, update, ::released)
+        val player = if (useMpv) MpvEngine(activity, update, ::released)
             else Media3Engine(activity, update, captions)
-        engine?.play(source, target)
+        engine = player
+        onAspect(ScreenLayout.BASE_ASPECT)
+        player.onAspect = { ratio ->
+            if (current == generation && ratio.isFinite() && ratio > 0f) onAspect(ratio)
+        }
+        player.onTime = { position, duration, paused -> if (current == generation) showTime(position, duration, paused) }
+        player.onEnded = { if (current == generation) finished() }
+        player.onFailed = { reason -> if (current == generation) failed(reason, useMpv) }
+        if (item == null) {
+            val from = labStartMs
+            labStartMs = 0
+            if (from > 0) player.playFrom(source, target, from, null) else player.play(source, target)
+        } else {
+            val method = if (compat) ProgressReporter.PlayMethod.TRANSCODE else ProgressReporter.PlayMethod.DIRECT_PLAY
+            val reports = ProgressReporter(item.account, item.title.id, {
+                activity.runOnUiThread { if (!closed && engine == null) onReported() }
+            }, method)
+            reports.speed = speed
+            reporter = reports
+            player.playFrom(source, target, item.startMs, reports)
+        }
+        // After load: mpv applies properties to the player that the load creates.
+        player.setSpeed(speed)
+    }
+
+    private fun engineName(useMpv: Boolean) =
+        (if (useMpv) "mpv" else "Media3") + if (selection != null && compat) " (compatibility)" else ""
+
+    private fun showTime(positionMs: Long, durationMs: Long, paused: Boolean) {
+        lastPositionMs = positionMs
+        timeline.update(positionMs, PlaybackUi.duration(durationMs, selection?.title?.durationMs ?: 0, compat))
+        if (!ended) playButton.text = if (paused) "Play" else "Pause"
+    }
+
+    private fun finished() {
+        releaseStream()
+        ended = true
+        playButton.text = "Replay"
+    }
+
+    private fun failed(reason: PlaybackFailure, useMpv: Boolean) {
+        if (failureShown) return
+        failureShown = true
+        playButton.text = "Play"
+        showNotice(PlaybackUi.failureMessage(reason, useMpv, compat,
+            library = selection != null, compatibilityAvailable = compatibility != null))
+    }
+
+    private fun showNotice(message: String?) {
+        notice.text = message.orEmpty()
+        notice.visibility = if (message == null) View.GONE else View.VISIBLE
+    }
+
+    private fun togglePlay() {
+        when {
+            ended -> restart(0)
+            engine != null -> engine?.toggle()
+            pendingStart == null && !opening && (selection != null || inputs.visibility == View.VISIBLE) ->
+                start(mpvPreferred)
+        }
+    }
+
+    private fun skip(seconds: Int) {
+        if (ended) scrub((lastPositionMs + seconds * 1000L).coerceAtLeast(0)) else engine?.seekBy(seconds)
+    }
+
+    /** Timeline seeks; a finished source is restarted from the chosen point with fresh reports. */
+    private fun scrub(positionMs: Long) {
+        val active = engine
+        if (ended) restart(positionMs)
+        else if (active != null) active.seekTo(positionMs)
+    }
+
+    /** A new engine, reporter and metrics session, starting at [positionMs]. */
+    private fun restart(positionMs: Long) {
+        stop()
+        if (selection != null) selection = selection?.copy(startMs = positionMs) else labStartMs = positionMs
+        start(mpvPreferred)
+    }
+
+    private fun changeSpeed(value: Float) {
+        speed = value.coerceIn(Engine.MIN_SPEED, Engine.MAX_SPEED)
+        speedButton.text = PlaybackUi.speedLabel(speed)
+        reporter?.speed = speed
+        engine?.setSpeed(speed)
+    }
+
+    private fun refreshButtons() {
+        fun Button.selected(on: Boolean) { backgroundTintList = ColorStateList.valueOf(if (on) ACTIVE else IDLE) }
+        media3Button.selected(!mpvPreferred)
+        mpvButton.selected(mpvPreferred)
+        compatButton.visibility = if (selection != null && compatibility != null) View.VISIBLE else View.GONE
+        compatButton.selected(compat)
+        compatButton.text = if (compat) "Compatibility ✓" else "Compatibility"
+        speedButton.text = PlaybackUi.speedLabel(speed)
     }
 
     private fun released() {
@@ -122,20 +423,92 @@ class PlaybackController(private val activity: Activity) {
 
     private fun stop() {
         pendingStart = null
+        opening = false
         // The old native player must disconnect from the surface before the next one starts.
         if (engine is MpvEngine) releasing = true
         generation++
+        // A finished title starts over; otherwise resume where reporting last saw it.
+        val resume = if (ended) 0L else reporter?.currentMs()
+        resume?.let { position -> selection = selection?.copy(startMs = position) }
+        ended = false
+        reporter = null
         engine?.close()
         engine = null
-        stream?.close()
-        stream = null
+        releaseStream()
         onSubtitle(emptyList())
+        if (built) playButton.text = "Play"
         status.text = if (screen?.isValid == true) "Select a clip, source and player." else "Waiting for screen…"
+    }
+
+    private fun releaseStream() {
+        stream?.let(::closeQuietly)
+        stream = null
+    }
+
+    /** Relay shutdown may wait on the network (a transcode is stopped on the server). */
+    private fun closeQuietly(closeable: Closeable) {
+        thread(name = "stream-close", isDaemon = true) { runCatching { closeable.close() } }
     }
 
     fun pause() = activity.runOnUiThread { engine?.pause() }
     fun close() = activity.runOnUiThread {
         closed = true
         stop()
+    }
+
+    private companion object {
+        val IDLE = Color.rgb(38, 63, 86)
+        val ACTIVE = Color.rgb(0, 122, 110)
+    }
+}
+
+/** Pure decisions behind the player controls, kept separate so they can be unit tested. */
+internal object PlaybackUi {
+    val SPEEDS = floatArrayOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f)
+
+    fun faster(speed: Float): Float = SPEEDS.firstOrNull { it > speed + 0.001f } ?: Engine.MAX_SPEED
+    fun slower(speed: Float): Float = SPEEDS.lastOrNull { it < speed - 0.001f } ?: Engine.MIN_SPEED
+
+    fun speedLabel(speed: Float): String =
+        String.format(Locale.ROOT, "%.2f", speed).trimEnd('0').trimEnd('.') + "×"
+
+    /**
+     * The length to show. The engine's own duration wins for the original file; a compatibility
+     * stream may still be growing on the server, so it never shows less than the title's length.
+     */
+    fun duration(engineMs: Long, titleMs: Long, compatibility: Boolean): Long {
+        val engine = engineMs.coerceAtLeast(0)
+        val title = titleMs.coerceAtLeast(0)
+        return when {
+            compatibility -> maxOf(engine, title)
+            engine > 0 -> engine
+            else -> title
+        }
+    }
+
+    /** Players only ever get a credential-free loopback playlist, never a server URL or token. */
+    fun loopbackPlaylist(url: String): Boolean {
+        val parsed = url.toHttpUrlOrNull() ?: return false
+        return parsed.scheme == "http" && parsed.host == "127.0.0.1" &&
+            parsed.username.isEmpty() && parsed.password.isEmpty() &&
+            parsed.query == null && parsed.fragment == null && parsed.encodedPath.endsWith(".m3u8")
+    }
+
+    fun failureMessage(
+        reason: PlaybackFailure, mpv: Boolean, compatibility: Boolean,
+        library: Boolean, compatibilityAvailable: Boolean,
+    ): String {
+        val player = if (mpv) "mpv" else "Media3"
+        val other = if (mpv) "Media3" else "mpv"
+        val convert = library && compatibilityAvailable && !compatibility
+        val next = if (convert) "Try $other, or Compatibility to have the server convert it." else "Try $other."
+        return when (reason) {
+            PlaybackFailure.DECODER ->
+                if (compatibility) "The headset couldn't play the server's compatibility stream with $player. Try $other."
+                else "$player can't decode this video on the headset. $next"
+            PlaybackFailure.SOURCE ->
+                "Couldn't load the video. Check the network and the Jellyfin server, then start a player again."
+            PlaybackFailure.OTHER -> "Playback stopped with an error in $player. $next"
+        }
     }
 }

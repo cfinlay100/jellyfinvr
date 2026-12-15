@@ -1,0 +1,87 @@
+package dev.jellyfinvr
+
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.util.UUID
+
+/** Opt-in only. Use a disposable loopback fixture with one synthetic film. */
+class FixtureTest {
+    @Test fun accountLibraryOriginalStreamAndResume() {
+        val port = System.getenv("JVR_FIXTURE_PORT")?.toIntOrNull()
+        assumeTrue(port != null)
+        val base = "http://127.0.0.1:$port"
+        val api = JellyfinClient(base, UUID.randomUUID().toString())
+        val a = api.login("tester", requireNotNull(System.getenv("JVR_FIXTURE_PASSWORD")))
+        val http = OkHttpClient.Builder().followRedirects(false).build()
+        try {
+            val movie = api.list(a, "movies").single { it.name == "Signal" }
+            val series = api.list(a, "series").first()
+            val season = api.list(a, "children", series.id).first()
+            assertEquals("Episode", api.list(a, "children", season.id).first().type)
+            assertTrue(api.list(a, "latest").isNotEmpty())
+            api.list(a, "next")
+            assertTrue(api.list(a, "search", query = "Signal").any { it.id == movie.id })
+            api.favorite(a, movie.id, true)
+            assertTrue(api.list(a, "favorites").any { it.id == movie.id })
+            api.favorite(a, movie.id, false)
+            api.watched(a, movie.id, true)
+            assertTrue(api.list(a, "movies").first { it.id == movie.id }.played)
+            api.watched(a, movie.id, false)
+            OriginalStream(a.server, movie.id, a.token).use { source ->
+                for (start in listOf(0, 123456)) {
+                    val request = Request.Builder().url(source.url)
+                        .header("Range", "bytes=$start-${start+4095}").build()
+                    http.newCall(request).execute().use {
+                        assertEquals(206, it.code)
+                        assertEquals(4096, it.body!!.bytes().size)
+                    }
+                }
+            }
+            CompatibilityStream(a, movie.id).use { source ->
+                assertTrue(source.url.endsWith(".m3u8"))
+                fun entry(text: String) = text.lines().first { it.isNotBlank() && !it.startsWith("#") }
+                fun text(url: okhttp3.HttpUrl) = http.newCall(Request.Builder().url(url).build()).execute().use {
+                    assertEquals(200, it.code)
+                    it.body!!.string().also { body -> assertFalse(body.contains(a.token)) }
+                }
+                val master = source.url.toHttpUrl()
+                val media = master.resolve(entry(text(master)))!!
+                val playlist = text(media)
+                assertTrue(playlist.contains("#EXT-X-ENDLIST"))
+                http.newCall(Request.Builder().url(media.resolve(entry(playlist))!!).build()).execute().use {
+                    assertEquals(200, it.code)
+                    val bytes = it.body!!.bytes()
+                    assertTrue(bytes.size > 188)
+                    assertEquals(0x47, bytes[0].toInt())  // MPEG-TS sync byte
+                }
+            }
+            val reporter = ProgressReporter(a, movie.id)
+            reporter.start(0)
+            reporter.progress(80000, true)
+            reporter.stop(80000)
+            val deadline = System.nanoTime() + 10_000_000_000L
+            while (api.list(a, "resume").none { it.id == movie.id && it.resumeMs == 80000L }) {
+                assertTrue("Resume did not reach server", System.nanoTime() < deadline)
+                Thread.sleep(200)
+            }
+            val quick = JellyfinClient(base, UUID.randomUUID().toString())
+            val link = quick.beginQuickConnect()
+            assertNull(quick.pollQuickConnect(link))
+            val request = Request.Builder().url("$base/QuickConnect/Authorize?code=${link.code}")
+                .header("Authorization", "MediaBrowser Token=\"${a.token}\"")
+                .post(ByteArray(0).toRequestBody()).build()
+            http.newCall(request).execute().use { assertEquals(200, it.code) }
+            val second = requireNotNull(quick.pollQuickConnect(link))
+            assertEquals(a.userId, second.userId)
+            quick.logout(second)
+        } finally {
+            api.logout(a)
+        }
+        assertThrows(java.io.IOException::class.java) { api.list(a, "movies") }
+    }
+}

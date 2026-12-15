@@ -1,0 +1,459 @@
+package dev.jellyfinvr
+
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okio.Buffer
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
+
+/**
+ * Blocking Jellyfin API client. Call it from a worker thread.
+ *
+ * Every request goes to [server], the normalized base URL, and redirects are refused, so a
+ * session token is only ever sent to the address the user entered. Failed requests throw
+ * [IOException] with a message that is safe to show; a rejected session is exactly
+ * [SESSION_EXPIRED].
+ */
+class JellyfinClient(server: String, val deviceId: String) {
+    private val base: HttpUrl = normalize(server)
+
+    /** The normalized server address, without a trailing slash. Stored in [Account.server]. */
+    val server: String = base.toString().trimEnd('/')
+
+    init {
+        require(deviceId.matches(SAFE_VALUE)) { "Invalid device ID" }
+    }
+
+    fun login(username: String, password: String): Account {
+        require(username.isNotBlank()) { "Enter a username" }
+        val body = JSONObject().put("Username", username).put("Pw", password)
+        val response = call(post(url("Users", "AuthenticateByName"), json(body)), null, error = { code ->
+            when (code) {
+                400, 401 -> "Incorrect username or password"
+                403 -> "This account can't sign in"
+                else -> null
+            }
+        })
+        return account(parse(response, JSONObject::class.java))
+    }
+
+    fun beginQuickConnect(): LinkCode {
+        val response = call(post(url("QuickConnect", "Initiate"), EMPTY), null, error = ::quickConnectError)
+        val json = parse(response, JSONObject::class.java)
+        val code = json.string("Code")
+        val secret = json.string("Secret")
+        if (code == null || secret == null || !secret.matches(SAFE_VALUE)) throw unexpected()
+        return LinkCode(code, secret)
+    }
+
+    /** Checks once. Returns null until the code is approved from another signed-in device. */
+    fun pollQuickConnect(link: LinkCode): Account? {
+        require(link.secret.matches(SAFE_VALUE)) { "Invalid Quick Connect code" }
+        val state = url("QuickConnect", "Connect").newBuilder()
+            .addQueryParameter("secret", link.secret).build()
+        val json = parse(call(get(state), null, error = ::quickConnectError), JSONObject::class.java)
+        if (json.opt("Authenticated") != true) return null
+        val body = JSONObject().put("Secret", link.secret)
+        val response = call(post(url("Users", "AuthenticateWithQuickConnect"), json(body)), null, error = ::quickConnectError)
+        return account(parse(response, JSONObject::class.java))
+    }
+
+    /** Revokes the session on the server. An already expired session counts as signed out. */
+    fun logout(account: Account) {
+        try {
+            call(post(url("Sessions", "Logout"), EMPTY), account)
+        } catch (e: IOException) {
+            if (e.message != SESSION_EXPIRED) throw e
+        }
+    }
+
+    /**
+     * One page of a library section: resume, next, latest, movies, series, favorites, collections,
+     * playlists, search, children or playlist. [parentId] limits a section to a library; children
+     * and playlist need it (a series lists its seasons, a season its episodes, a collection its
+     * titles, a playlist its entries in order). Search with a blank [query] returns nothing.
+     * [sort] and [filter] take [LibrarySort] and [LibraryFilter] keys and apply to the browsable
+     * sections. Music, photos and books are dropped: this client only plays video.
+     */
+    fun list(
+        account: Account,
+        section: String,
+        parentId: String? = null,
+        query: String = "",
+        start: Int = 0,
+        limit: Int = 24,
+        sort: String = LibrarySort.NAME,
+        filter: String = LibraryFilter.ALL,
+    ): List<Title> = page(account, section, parentId, query, start, limit, sort, filter).items
+
+    /** Like [list], and also says whether the server has more titles after this page. */
+    fun page(
+        account: Account,
+        section: String,
+        parentId: String? = null,
+        query: String = "",
+        start: Int = 0,
+        limit: Int = 24,
+        sort: String = LibrarySort.NAME,
+        filter: String = LibraryFilter.ALL,
+    ): LibraryPage {
+        require(start >= 0) { "start must not be negative" }
+        require(limit in 1..MAX_PAGE) { "limit must be 1..$MAX_PAGE" }
+        val order = requireNotNull(LibrarySort.query(sort)) { "Unknown sort: $sort" }
+        val flags = requireNotNull(LibraryFilter.query(filter)) { "Unknown filter: $filter" }
+        val parent = parentId?.let(::itemId)
+        var scoped = true
+        val url = when (section) {
+            "resume" -> items(account, "UserItems", "Resume").page(start, limit)
+                .addQueryParameter("mediaTypes", "Video")
+            "next" -> items(account, "Shows", "NextUp").page(start, limit)
+            "latest" -> {
+                // Latest has no offset; fetch up to the end of the page and drop the start.
+                if (start + limit > MAX_PAGE) return LibraryPage(emptyList(), false)
+                items(account, "Items", "Latest").addQueryParameter("limit", (start + limit).toString())
+            }
+            "movies" -> library(account, "Movie", order, flags).page(start, limit)
+            "series" -> library(account, "Series", order, flags).page(start, limit)
+            "favorites" -> library(account, "Movie,Series,Season,Episode", order,
+                listOf("IsFavorite", flags).filter { it.isNotEmpty() }.joinToString(",")).page(start, limit)
+            "collections" -> library(account, "BoxSet", order, flags).page(start, limit)
+            "playlists" -> library(account, "Playlist", order, flags).page(start, limit)
+            "search" -> {
+                val term = query.trim()
+                if (term.isEmpty()) return LibraryPage(emptyList(), false)
+                items(account, "Items").addQueryParameter("searchTerm", term.take(MAX_QUERY))
+                    .addQueryParameter("recursive", "true")
+                    .addQueryParameter("includeItemTypes", "Movie,Series,Episode")
+                    .page(start, limit)
+            }
+            "children" -> {
+                requireNotNull(parent) { "children needs a parentId" }
+                items(account, "Items")
+                    .addQueryParameter("sortBy", "ParentIndexNumber,IndexNumber,SortName")
+                    .addQueryParameter("sortOrder", "Ascending")
+                    .page(start, limit)
+            }
+            "playlist" -> {
+                // Entries keep the playlist's own order; the playlist is a path segment.
+                requireNotNull(parent) { "playlist needs a parentId" }
+                scoped = false
+                items(account, "Playlists", parent, "Items").page(start, limit)
+            }
+            else -> throw IllegalArgumentException("Unknown section: $section")
+        }.apply { if (parent != null && scoped) addQueryParameter("parentId", parent) }.build()
+        val response = call(get(url), account)
+        val total: Int?
+        val items = if (section == "latest") {
+            total = null
+            parse(response, JSONArray::class.java)
+        } else {
+            val json = parse(response, JSONObject::class.java)
+            total = (json.opt("TotalRecordCount") as? Number)?.toInt()
+            json.optJSONArray("Items") ?: throw unexpected()
+        }
+        val titles = try {
+            (0 until items.length()).map { items.getJSONObject(it) }.filter(::isVideo).map(::title)
+        } catch (e: JSONException) {
+            throw unexpected(e)
+        }
+        return if (section == "latest") {
+            LibraryPage(titles.drop(start), items.length() >= start + limit && start + limit < MAX_PAGE)
+        } else {
+            LibraryPage(titles, if (total != null) start + items.length() < total else items.length() >= limit)
+        }
+    }
+
+    /**
+     * The primary image, or the parent's poster when the title has none ([Title.posterTag]), or
+     * null when neither exists.
+     */
+    fun image(account: Account, title: Title): ByteArray? = when {
+        title.imageTag != null -> image(account, title.id, title.imageTag)
+        title.posterId != null && title.posterTag != null -> image(account, title.posterId, title.posterTag)
+        else -> null
+    }
+
+    /** The primary image of item [id] with image [tag], or null when the server has none. */
+    fun image(account: Account, id: String, tag: String): ByteArray? {
+        val url = url("Items", itemId(id), "Images", "Primary").newBuilder()
+            .addQueryParameter("tag", tag)
+            .addQueryParameter("maxWidth", IMAGE_WIDTH.toString())
+            .addQueryParameter("quality", "90")
+            .build()
+        val (code, body) = send(get(url), account, MAX_IMAGE_BYTES)
+        return when {
+            body != null -> body
+            code == 404 -> null
+            else -> throw failure(code, account)
+        }
+    }
+
+    fun favorite(account: Account, id: String, value: Boolean) =
+        mark(account, "UserFavoriteItems", id, value)
+
+    fun watched(account: Account, id: String, value: Boolean) =
+        mark(account, "UserPlayedItems", id, value)
+
+    private fun mark(account: Account, path: String, id: String, value: Boolean) {
+        val url = url(path, itemId(id)).newBuilder().addQueryParameter("userId", account.userId).build()
+        val request = Request.Builder().url(url).apply { if (value) post(EMPTY) else delete() }.build()
+        call(request, account)
+    }
+
+    private fun items(account: Account, vararg path: String): HttpUrl.Builder =
+        url(*path).newBuilder()
+            .addQueryParameter("userId", account.userId)
+            .addQueryParameter("fields", "Overview")
+            .addQueryParameter("enableUserData", "true")
+            .addQueryParameter("enableImageTypes", "Primary")
+            .addQueryParameter("imageTypeLimit", "1")
+
+    private fun library(
+        account: Account,
+        types: String,
+        order: Pair<String, String>,
+        filters: String,
+    ): HttpUrl.Builder = items(account, "Items")
+        .addQueryParameter("includeItemTypes", types)
+        .addQueryParameter("recursive", "true")
+        .addQueryParameter("sortBy", order.first)
+        .addQueryParameter("sortOrder", order.second)
+        .apply { if (filters.isNotEmpty()) addQueryParameter("filters", filters) }
+
+    private fun HttpUrl.Builder.page(start: Int, limit: Int) =
+        addQueryParameter("startIndex", start.toString()).addQueryParameter("limit", limit.toString())
+
+    private fun url(vararg segments: String): HttpUrl =
+        base.newBuilder().apply { segments.forEach { addPathSegment(it) } }.build()
+
+    private fun get(url: HttpUrl) = Request.Builder().url(url).get().build()
+
+    private fun post(url: HttpUrl, body: RequestBody) = Request.Builder().url(url).post(body).build()
+
+    private fun json(body: JSONObject) = body.toString().toRequestBody(JSON)
+
+    /** Sends [request] and returns the body, or throws [IOException] with a displayable message. */
+    private fun call(
+        request: Request,
+        account: Account?,
+        maxBytes: Long = MAX_JSON_BYTES,
+        error: (Int) -> String? = { null },
+    ): ByteArray {
+        val (code, body) = send(request, account, maxBytes)
+        return body ?: throw failure(code, account, error)
+    }
+
+    private fun failure(code: Int, account: Account?, error: (Int) -> String? = { null }) =
+        IOException(error(code) ?: when {
+            code == 401 && account != null -> SESSION_EXPIRED
+            code in 300..399 -> "The server redirected the request. Enter the server's final address."
+            code == 401 || code == 403 -> "The server refused the request (HTTP $code)"
+            code == 404 -> "This item is no longer available"
+            code >= 500 -> "The server had a problem (HTTP $code). Try again later."
+            else -> "The server rejected the request (HTTP $code)"
+        })
+
+    /**
+     * Sends [request] with this device's identity and, after sign-in, the account's token.
+     * Returns the status and, for a success, the body. Transport errors become [network] errors
+     * so raw messages, which can contain URLs, never reach the UI.
+     */
+    private fun send(request: Request, account: Account?, maxBytes: Long): Pair<Int, ByteArray?> {
+        if (account != null) {
+            // Never send a token to a server other than the one that issued it.
+            require(account.server == server) { "Account belongs to another server" }
+            require(account.token.matches(SAFE_VALUE)) { "Invalid session" }
+            require(account.deviceId.matches(SAFE_VALUE)) { "Invalid device ID" }
+            require(account.userId.matches(ID)) { "Invalid user ID" }
+        }
+        val signed = request.newBuilder()
+            .header("Authorization", authorization(account?.deviceId ?: deviceId, account?.token))
+            .build()
+        val (code, body) = try {
+            http.newCall(signed).execute().use { response ->
+                response.code to if (response.isSuccessful) read(response, maxBytes) else null
+            }
+        } catch (e: IOException) {
+            throw network(e)
+        }
+        if (code in 200..299 && body == null) throw IOException("The server sent too much data")
+        return code to body
+    }
+
+    /** The body, or null if it is larger than [maxBytes]. */
+    private fun read(response: Response, maxBytes: Long): ByteArray? {
+        val source = response.body?.source() ?: return ByteArray(0)
+        val buffer = Buffer()
+        while (buffer.size <= maxBytes) {
+            if (source.read(buffer, 64 * 1024L) == -1L) return buffer.readByteArray()
+        }
+        return null
+    }
+
+    private fun authorization(device: String, token: String?): String {
+        val token = if (token == null) "" else """, Token="$token""""
+        return """MediaBrowser Client="JellyfinVR", Device="Quest", DeviceId="$device", Version="$VERSION"$token"""
+    }
+
+    private fun account(json: JSONObject): Account {
+        val user = json.optJSONObject("User") ?: throw unexpected()
+        val userId = user.string("Id")
+        val name = user.string("Name")
+        val token = json.string("AccessToken")
+        if (userId == null || !userId.matches(ID) || name == null || token == null || !token.matches(SAFE_VALUE)) {
+            throw unexpected()
+        }
+        return Account(server, userId, name, token, deviceId)
+    }
+
+    private fun quickConnectError(code: Int) = when (code) {
+        401, 403 -> "Quick Connect isn't enabled on this server"
+        404 -> "This Quick Connect code has expired. Start again."
+        else -> null
+    }
+
+    companion object {
+        const val SESSION_EXPIRED = "Session expired"
+        private const val VERSION = "0.1"
+        private const val MAX_PAGE = 200
+        private const val MAX_QUERY = 200
+        private const val IMAGE_WIDTH = 720
+        private const val MAX_JSON_BYTES = 8L * 1024 * 1024
+        private const val MAX_IMAGE_BYTES = 16L * 1024 * 1024
+        private const val TICKS_PER_MS = 10_000L
+        private val JSON = "application/json".toMediaType()
+        private val EMPTY = ByteArray(0).toRequestBody(null)
+        private val SAFE_VALUE = Regex("[A-Za-z0-9._~-]{1,512}")
+        private val ID = Regex("[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
+        private val http = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(60, TimeUnit.SECONDS)
+            .build()
+
+        /**
+         * Accepts HTTPS, or plain HTTP to 127.0.0.1 only (adb reverse and tests). Keeps the base
+         * path, drops a trailing `/web/...` page pasted from a browser, and rejects credentials
+         * and queries.
+         */
+        internal fun normalize(input: String): HttpUrl {
+            val url = input.trim().toHttpUrlOrNull()
+                ?: throw IllegalArgumentException("Enter a server address starting with https://")
+            require(url.isHttps || url.host == "127.0.0.1") { "Use an https:// server address" }
+            require(url.username.isEmpty() && url.password.isEmpty()) { "Remove the username from the server address" }
+            require(url.query == null) { "Remove the ?query from the server address" }
+            val segments = url.encodedPathSegments.filter { it.isNotEmpty() }
+                .let { path -> path.lastIndexOf("web").let { if (it < 0) path else path.take(it) } }
+            return url.newBuilder().encodedPath("/").fragment(null).apply {
+                segments.forEach { addEncodedPathSegment(it) }
+            }.build()
+        }
+
+        private fun itemId(id: String): String {
+            require(id.matches(ID)) { "Invalid item ID" }
+            return id
+        }
+
+        private val NOT_VIDEO = setOf(
+            "Audio", "AudioBook", "Book", "MusicAlbum", "MusicArtist", "MusicGenre", "Photo", "PhotoAlbum",
+        )
+
+        /** False for music, photos and books, which this client can't play. */
+        private fun isVideo(json: JSONObject): Boolean =
+            json.string("Type") !in NOT_VIDEO && json.string("MediaType") !in setOf("Audio", "Photo", "Book")
+
+        private fun title(json: JSONObject): Title {
+            val id = json.string("Id")?.takeIf { it.matches(ID) } ?: throw unexpected()
+            val type = json.string("Type") ?: ""
+            val user = json.optJSONObject("UserData")
+            // Seasons and episodes without art fall back to the series poster, then any parent's.
+            val seriesPoster = json.string("SeriesId")?.takeIf { it.matches(ID) }
+                ?.let { series -> json.string("SeriesPrimaryImageTag")?.let { series to it } }
+            val parentPoster = json.string("ParentPrimaryImageItemId")?.takeIf { it.matches(ID) }
+                ?.let { parent -> json.string("ParentPrimaryImageTag")?.let { parent to it } }
+            val poster = (seriesPoster ?: parentPoster)?.takeIf { it.first != id }
+            return Title(
+                id = id,
+                name = json.string("Name") ?: "",
+                type = type,
+                overview = json.string("Overview") ?: "",
+                imageTag = json.optJSONObject("ImageTags")?.string("Primary"),
+                resumeMs = (user?.long("PlaybackPositionTicks") ?: 0L) / TICKS_PER_MS,
+                durationMs = (json.long("RunTimeTicks") ?: 0L) / TICKS_PER_MS,
+                played = user?.opt("Played") == true,
+                favorite = user?.opt("IsFavorite") == true,
+                subtitle = subtitle(json, type),
+                posterId = poster?.first,
+                posterTag = poster?.second,
+            )
+        }
+
+        private fun subtitle(json: JSONObject, type: String): String {
+            val series = json.string("SeriesName")
+            val year = json.long("ProductionYear")?.toString()
+            return when (type) {
+                "Episode" -> {
+                    val season = json.long("ParentIndexNumber")
+                    val episode = json.long("IndexNumber")
+                    val number = when {
+                        season != null && episode != null -> "S$season:E$episode"
+                        episode != null -> "E$episode"
+                        else -> null
+                    }
+                    listOfNotNull(series, number).joinToString(" · ")
+                }
+                "Season" -> series ?: ""
+                "BoxSet" -> "Collection"
+                "Playlist" -> "Playlist"
+                else -> year ?: ""
+            }
+        }
+
+        // Android's org.json turns JSON null into the string "null"; read types explicitly.
+        private fun JSONObject.string(key: String) = (opt(key) as? String)?.takeIf { it.isNotEmpty() }
+
+        private fun JSONObject.long(key: String) = (opt(key) as? Number)?.toLong()
+
+        private fun <T> parse(bytes: ByteArray, type: Class<T>): T = try {
+            val text = bytes.toString(Charsets.UTF_8).trim()
+            type.cast(if (type == JSONArray::class.java) JSONArray(text) else JSONObject(text))
+        } catch (e: JSONException) {
+            throw unexpected(e)
+        }
+
+        private fun unexpected(cause: Throwable? = null) =
+            IOException("The server sent an unexpected response. Check that this is a Jellyfin server.", cause)
+
+        private fun network(e: IOException): IOException = IOException(
+            when (e) {
+                is UnknownHostException -> "Can't find that server. Check the address."
+                is SSLPeerUnverifiedException, is SSLHandshakeException -> "The server's certificate isn't trusted"
+                is SSLException -> "A secure connection to the server failed"
+                is SocketTimeoutException, is InterruptedIOException -> "The server took too long to respond"
+                is ConnectException, is NoRouteToHostException -> "Can't reach the server. Check that it's running."
+                else -> "The connection to the server failed"
+            },
+            e,
+        )
+    }
+}

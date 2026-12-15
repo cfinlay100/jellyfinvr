@@ -18,6 +18,10 @@ class MpvEngine(
     private val status: (String) -> Unit,
     private val released: () -> Unit,
 ) : Engine {
+    @Volatile override var onAspect: (Float) -> Unit = {}
+    @Volatile override var onTime: (Long, Long, Boolean) -> Unit = { _, _, _ -> }
+    @Volatile override var onEnded: () -> Unit = {}
+    @Volatile override var onFailed: (PlaybackFailure) -> Unit = {}
     private val context = activity.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val thread = HandlerThread("mpv-playback").apply { start() }
@@ -28,6 +32,14 @@ class MpvEngine(
     private var playbackState = "Loading"
     private var toneMapping = false
     private var lastError: String? = null
+    private var reporter: ProgressReporter? = null
+    private var reporting = false
+    private var resumed = false
+    private var metrics: PlaybackMetrics? = null
+    private var loaded = false
+    private var seeking = false
+    private var lastAspect: Float? = null
+    @Volatile private var loadGeneration = 0L
 
     private val observer = object : MPV.EventObserver {
         override fun event(eventId: Int, data: MPVNode) {
@@ -36,16 +48,45 @@ class MpvEngine(
             worker.post {
                 if (!closed.get()) {
                     when (eventId) {
-                        MPV.mpvEvent.MPV_EVENT_FILE_LOADED -> playbackState = "Playing"
+                        MPV.mpvEvent.MPV_EVENT_FILE_LOADED -> {
+                            loaded = true
+                            metrics?.ready()
+                            playbackState = "Playing"
+                            beginReport()
+                            player?.let { collectMetrics(it) }
+                        }
+                        MPV.mpvEvent.MPV_EVENT_PLAYBACK_RESTART -> {
+                            seeking = false
+                            player?.let { collectMetrics(it) }
+                        }
+                        MPV.mpvEvent.MPV_EVENT_SEEK -> {
+                            seeking = true
+                        }
+                        MPV.mpvEvent.MPV_EVENT_VIDEO_RECONFIG -> {
+                            if (loaded) player?.let { publishAspect(it) }
+                        }
                         MPV.mpvEvent.MPV_EVENT_END_FILE -> {
                             val reason = data["reason"]?.asString()
+                            // A replace emits "stop" for the old file after the next load was queued.
+                            if (reason == "eof" || reason == "error") {
+                                finishMetrics(if (reason == "eof") PlaybackMetrics.End.ENDED else PlaybackMetrics.End.ERROR)
+                                loaded = false
+                            }
+                            // Ignore the end of a file we replaced; only a loaded file was playing.
+                            if (reporting) finishReport(if (reason == "eof") duration() else position())
                             playbackState = when (reason) {
                                 "eof" -> "Finished"
                                 "error" -> "Playback failed"
                                 else -> "Stopped"
                             }
                             if (reason == "error") {
-                                lastError = data["file_error"]?.asString() ?: "libmpv could not play this file"
+                                val error = data["file_error"]?.asString()
+                                lastError = error ?: "libmpv could not play this file"
+                                notify { onFailed(mpvFailure(error)) }
+                            }
+                            if (reason == "eof") {
+                                publishTime()
+                                notify { onEnded() }
                             }
                         }
                     }
@@ -70,18 +111,57 @@ class MpvEngine(
         }
     }
 
+    private val time = object : Runnable {
+        override fun run() {
+            if (closed.get()) return
+            runCatching { publishTime() }
+            worker.postDelayed(this, 250)
+        }
+    }
+
     private val report = object : Runnable {
         override fun run() {
             if (closed.get()) return
+            runCatching { tickReport() }
+            runCatching { player?.let { collectMetrics(it) } }
             runCatching { player?.let { publishStats(it) } }
                 .onFailure { publish("libmpv statistics unavailable: ${it.javaClass.simpleName}") }
             worker.postDelayed(this, 1000)
         }
     }
 
-    override fun play(uri: Uri, surface: Surface) = enqueue {
+    override fun play(uri: Uri, surface: Surface) = load(uri, surface, null, null)
+
+    override fun playFrom(uri: Uri, surface: Surface, startMs: Long, reporter: ProgressReporter?) =
+        load(uri, surface, startMs.coerceAtLeast(0), reporter)
+
+    private fun load(uri: Uri, surface: Surface, startMs: Long?, newReporter: ProgressReporter?) = enqueue {
+        try {
+            loadNow(uri, surface, startMs, newReporter)
+        } catch (error: Throwable) {
+            finishMetrics(PlaybackMetrics.End.ERROR)
+            // A source that never loaded sends nothing, so it is never marked watched.
+            newReporter?.stop()
+            if (newReporter != null && reporter === newReporter) {
+                reporting = false
+                reporter = null
+            }
+            notify { onFailed(PlaybackFailure.SOURCE) }
+            throw error
+        }
+    }
+
+    private fun loadNow(uri: Uri, surface: Surface, startMs: Long?, newReporter: ProgressReporter?) {
+        finishMetrics(PlaybackMetrics.End.REPLACED)
+        metrics = PlaybackMetrics.create(context, PlaybackMetrics.Kind.MPV, newReporter != null)
+        loaded = false
+        seeking = false
+        lastAspect = null
+        loadGeneration++
         require(surface.isValid) { "Playback surface is no longer valid" }
         val source = localSource(uri)
+        finishReport(position())
+        reporter = newReporter
         lastError = null
         playbackState = "Loading"
         val mpv = player ?: createPlayer().also { player = it }
@@ -98,30 +178,73 @@ class MpvEngine(
         mpv.setPropertyString("vo", "gpu")
         mpv.setPropertyString("force-window", "yes")
         mpv.setPropertyBoolean("pause", false)
+        // `start` applies to the next file loaded; put it back after a resumed play.
+        if (startMs != null && startMs > 0) {
+            mpv.setPropertyString("start", String.format(Locale.US, "%.3f", startMs / 1000.0))
+            resumed = true
+        } else if (resumed) {
+            mpv.setPropertyString("start", "0")
+            resumed = false
+        }
         mpv.command("loadfile", source, "replace")
         worker.removeCallbacks(report)
         worker.post(report)
+        worker.removeCallbacks(time)
+        worker.post(time)
     }
 
     override fun toggle() = enqueue {
-        player?.let { it.setPropertyBoolean("pause", !(it.getPropertyBoolean("pause") ?: false)) }
+        player?.let {
+            it.setPropertyBoolean("pause", !(it.getPropertyBoolean("pause") ?: false))
+            collectMetrics(it)
+        }
     }
 
     override fun seekBy(seconds: Int) = enqueue {
-        player?.command("seek", seconds.toString(), "relative")
+        player?.let {
+            metrics?.seek()
+            seeking = true
+            metrics?.state(paused(), false, true)
+            it.command("seek", seconds.toString(), "relative")
+        }
+    }
+
+    override fun seekTo(positionMs: Long) = enqueue {
+        player?.let {
+            if (!loaded) return@let
+            val length = duration()
+            val target = if (length != null && length > 0) positionMs.coerceIn(0, length) else positionMs.coerceAtLeast(0)
+            metrics?.seek()
+            seeking = true
+            metrics?.state(paused(), false, true)
+            it.command("seek", String.format(Locale.US, "%.3f", target / 1000.0), "absolute")
+            publishTime()
+        }
+    }
+
+    override fun setSpeed(speed: Float) = enqueue {
+        // `speed` is a player property, so it carries over to the next file loaded.
+        player?.setPropertyDouble("speed", speed.coerceIn(Engine.MIN_SPEED, Engine.MAX_SPEED).toDouble())
     }
 
     override fun cycleAudio() = enqueue { cycleTrack("audio", "aid", allowOff = false) }
 
     override fun cycleSubtitle() = enqueue { cycleTrack("sub", "sid", allowOff = true) }
 
-    override fun pause() = enqueue { player?.setPropertyBoolean("pause", true) }
+    override fun pause() = enqueue {
+        player?.let {
+            it.setPropertyBoolean("pause", true)
+            collectMetrics(it)
+        }
+    }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         worker.removeCallbacksAndMessages(null)
         worker.post {
             try {
+                finishMetrics(PlaybackMetrics.End.CLOSED)
+                finishReport(position())
                 player?.let { mpv ->
                     mpv.removeObserver(observer)
                     mpv.removeLogObserver(logObserver)
@@ -143,6 +266,96 @@ class MpvEngine(
                 main.post(released)
             }
         }
+    }
+
+    private fun position(): Long? =
+        runCatching { player?.getPropertyDouble("time-pos")?.let { (it * 1000).toLong() } }.getOrNull()
+
+    private fun duration(): Long? =
+        runCatching { player?.getPropertyDouble("duration")?.let { (it * 1000).toLong() } }.getOrNull()
+
+    private fun paused(): Boolean = runCatching { player?.getPropertyBoolean("pause") }.getOrNull() ?: false
+
+    /** Worker thread. Positions are only meaningful once the file has loaded. */
+    private fun publishTime() {
+        if (!loaded && playbackState != "Finished") return
+        val position = position() ?: return
+        val length = duration() ?: 0
+        val paused = paused() || playbackState == "Finished"
+        val generation = loadGeneration
+        main.post { if (!closed.get() && generation == loadGeneration) onTime(position.coerceAtLeast(0), length, paused) }
+    }
+
+    /** Runs [action] on the main thread unless this engine closed or loaded another file meanwhile. */
+    private fun notify(action: () -> Unit) {
+        val generation = loadGeneration
+        main.post { if (!closed.get() && generation == loadGeneration) action() }
+    }
+
+    private fun beginReport() {
+        val active = reporter ?: return
+        if (reporting) return
+        reporting = true
+        active.start(position() ?: 0, paused())
+    }
+
+    private fun tickReport() {
+        if (!reporting) return
+        position()?.let { reporter?.progress(it, paused()) }
+    }
+
+    /** Final report at [at], or the last position seen. Nothing is sent if the file never loaded. */
+    private fun finishReport(at: Long?) {
+        reporting = false
+        reporter?.stop(at)
+        reporter = null
+    }
+
+    private fun publishAspect(mpv: MPV) {
+        // Display dimensions include pixel aspect correction; raw width/height do not.
+        val width = runCatching { mpv.getPropertyDouble("video-out-params/dw") }.getOrNull()
+        val height = runCatching { mpv.getPropertyDouble("video-out-params/dh") }.getOrNull()
+        if (width == null || height == null || !width.isFinite() || !height.isFinite() || width <= 0 || height <= 0) return
+        val rotation = runCatching { mpv.getPropertyDouble("video-out-params/rotate") }.getOrNull()?.toInt() ?: 0
+        val ratio = (if (rotation % 180 == 0) width / height else height / width).toFloat()
+        if (!ratio.isFinite() || ratio <= 0 || lastAspect == ratio) return
+        lastAspect = ratio
+        metrics?.aspect(ratio)
+        val generation = loadGeneration
+        main.post { if (!closed.get() && generation == loadGeneration) onAspect(ratio) }
+    }
+
+    private fun collectMetrics(mpv: MPV) {
+        val active = metrics ?: return
+        if (loaded) {
+            fun number(name: String) = runCatching { mpv.getPropertyDouble(name) }.getOrNull()
+            fun boolean(name: String) = runCatching { mpv.getPropertyBoolean(name) }.getOrNull()
+            fun count(name: String) = number(name)?.takeIf { it.isFinite() && it >= 0 }?.toLong()
+            val nativeSeeking = boolean("seeking")
+            if (nativeSeeking == false) seeking = false
+            active.state(boolean("pause"), boolean("paused-for-cache"), if (seeking) true else nativeSeeking)
+            active.video(count("frame-drop-count"), count("decoder-frame-drop-count"), null)
+            active.audio(number("audio-params/channel-count")?.toInt(),
+                number("audio-out-params/channel-count")?.toInt(), number("audio-out-params/samplerate")?.toInt())
+            active.hardware(when (runCatching { mpv.getPropertyString("hwdec-current") }.getOrNull()) {
+                null -> null
+                "no" -> PlaybackMetrics.Hardware.SOFTWARE
+                "mediacodec" -> PlaybackMetrics.Hardware.MEDIACODEC
+                "mediacodec-copy" -> PlaybackMetrics.Hardware.MEDIACODEC_COPY
+                else -> PlaybackMetrics.Hardware.OTHER
+            })
+            active.sample(number("avsync")?.times(1000))
+            publishAspect(mpv)
+        } else {
+            active.sample()
+        }
+    }
+
+    private fun finishMetrics(reason: PlaybackMetrics.End) {
+        if (metrics == null) return
+        runCatching { player?.let { collectMetrics(it) } }
+        metrics?.finish(reason)
+        metrics = null
     }
 
     private fun createPlayer(): MPV {
@@ -265,10 +478,23 @@ class MpvEngine(
         worker.post {
             if (!closed.get()) {
                 runCatching(action).onFailure {
+                    finishMetrics(PlaybackMetrics.End.ERROR)
                     playbackState = "Playback failed"
                     publish("libmpv: ${it.message ?: it.javaClass.simpleName}")
+                    notify { onFailed(PlaybackFailure.OTHER) }
                 }
             }
         }
+    }
+}
+
+/** Classifies libmpv's `file_error` text; unknown errors are treated as a source problem. */
+internal fun mpvFailure(fileError: String?): PlaybackFailure {
+    val error = fileError?.lowercase(Locale.ROOT) ?: return PlaybackFailure.OTHER
+    return when {
+        "unrecognized" in error || "not supported" in error || "no audio or video" in error ||
+            "decod" in error || "format" in error -> PlaybackFailure.DECODER
+        "loading failed" in error || "network" in error || "open" in error -> PlaybackFailure.SOURCE
+        else -> PlaybackFailure.OTHER
     }
 }

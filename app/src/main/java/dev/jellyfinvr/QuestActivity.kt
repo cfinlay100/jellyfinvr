@@ -1,13 +1,18 @@
 package dev.jellyfinvr
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
+import android.util.TypedValue
 import android.view.Gravity
 import androidx.media3.common.text.Cue
 import androidx.media3.ui.SubtitleView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.meta.spatial.core.Entity
@@ -18,7 +23,6 @@ import com.meta.spatial.core.Vector3
 import com.meta.spatial.runtime.ReferenceSpace
 import com.meta.spatial.runtime.SessionState
 import com.meta.spatial.toolkit.AppSystemActivity
-import com.meta.spatial.toolkit.DpPerMeterDisplayOptions
 import com.meta.spatial.toolkit.DpDisplayOptions
 import com.meta.spatial.toolkit.Grabbable
 import com.meta.spatial.toolkit.MediaPanelSettings
@@ -48,6 +52,14 @@ class QuestActivity : AppSystemActivity() {
   // Lazy: panel registration happens inside super.onCreate, before onCreate's body runs.
   private val playback: PlaybackController by lazy {
     PlaybackController(this).also { controller ->
+      controller.onReported = { if (!watching) home?.refresh() }
+      controller.onAspect = { ratio ->
+        if (watching) {
+          displayLayout = displayLayout.copy(aspect = ratio).clamped()
+          // The controls sit just below the picture, so they follow its height too.
+          layoutScene()
+        }
+      }
       controller.onSubtitle = { text ->
         runOnUiThread {
           pendingSubtitle = text
@@ -57,31 +69,62 @@ class QuestActivity : AppSystemActivity() {
     }
   }
 
+  private var home: HomePanel? = null
+  private var controlEntity: Entity? = null
+  private var screenEntity: Entity? = null
+  private var watching = false
   private var subtitleEntity: Entity? = null
   private var subtitleView: SubtitleView? = null
   private var pendingSubtitle = emptyList<Cue>()
 
+  // The surroundings the viewer chose for watching; the browser always shows passthrough.
   private var passthrough = true
-  private var subtitleDistance = SCREEN_DISTANCE - 0.4f
-  private var envButton: Button? = null
-  private var depthLabel: TextView? = null
+  private var sceneReady = false
+  private var displayLayout = ScreenLayout()
+  private var controlsCollapsed = false
+  private var saveArmed = false
+  private var sizeLabel: TextView? = null
+  private var passthroughButton: Button? = null
+  private var voidButton: Button? = null
+  private var saveButton: Button? = null
+  private var resetSlotsButton: Button? = null
+  private var slotButtons = emptyMap<PresetSlot, Button>()
+  private var syncControls: () -> Unit = {}
   private var wasFocused = false
+  private val ui = Handler(Looper.getMainLooper())
+  private val disarmSave = Runnable { armSave(false) }
+
+  private val prefs get() = getSharedPreferences("theatre", MODE_PRIVATE)
+  private val presets by lazy {
+    PresetBank(object : PresetStorage {
+      override fun get(key: String) = prefs.getString(key, null)
+      override fun put(key: String, value: String) = prefs.edit().putString(key, value).apply()
+      override fun remove(key: String) = prefs.edit().remove(key).apply()
+    })
+  }
 
   override fun registerFeatures(): List<SpatialFeature> = listOf(VRFeature(this))
 
   override fun onCreate(savedInstanceState: android.os.Bundle?) {
     super.onCreate(savedInstanceState)
-    playback // create the controller with the activity
+    displayLayout = ScreenLayout(
+        size = prefs.getFloat("size", ScreenLayout.DEFAULT_SIZE),
+        distance = prefs.getFloat("distance", SCREEN_DISTANCE),
+        elevation = prefs.getFloat("elevation", 0f),
+        subtitleOffset = prefs.getFloat("subtitleOffset", ScreenLayout.DEFAULT_SUBTITLE_OFFSET),
+    ).clamped()
+    passthrough = prefs.getBoolean("passthrough", true)
   }
 
   override fun onSceneReady() {
     super.onSceneReady()
+    sceneReady = true
     scene.setReferenceSpace(ReferenceSpace.LOCAL)
     // A video player should not move the user with the thumbsticks.
     systemManager.findSystem<LocomotionSystem>().enableLocomotion(false)
     applyEnvironment()
 
-    Entity.create(
+    screenEntity = Entity.create(
         listOf(
             Panel(VIDEO_PANEL),
             Transform(Pose(Vector3(0f, 0f, SCREEN_DISTANCE), Quaternion(0f, 0f, 0f))),
@@ -95,13 +138,14 @@ class QuestActivity : AppSystemActivity() {
             ),
         )
     placeSubtitles()
-    Entity.create(
+    controlEntity = Entity.create(
         listOf(
             Panel(CONTROLS_PANEL),
-            Transform(Pose(Vector3(0f, -0.45f, 1.1f), Quaternion(0f, 0f, 0f))),
+            Transform(Pose(Vector3(0f, 0f, 1.5f), Quaternion(0f, 0f, 0f))),
             Grabbable(),
         ),
     )
+    layoutScene()
   }
 
   override fun registerPanels(): List<PanelRegistration> =
@@ -132,8 +176,8 @@ class QuestActivity : AppSystemActivity() {
               dynamicViewCreator = { _, ctx -> controlsView(ctx) },
               settingsCreator = {
                 UIPanelSettings(
-                    shape = QuadShapeOptions(width = 1.0f, height = 0.5f),
-                    display = DpPerMeterDisplayOptions(),
+                    shape = QuadShapeOptions(width = ScreenLayout.CONTROLS_WIDTH, height = ScreenLayout.CONTROLS_HEIGHT),
+                    display = DpDisplayOptions(width = 1200f, height = 720f),
                 )
               },
           ),
@@ -144,6 +188,8 @@ class QuestActivity : AppSystemActivity() {
     super.onSessionStateChanged(state)
     if (state == SessionState.FOCUSED) {
       wasFocused = true
+      // Coming back from the system menu: make sure the chosen surroundings are still applied.
+      if (sceneReady) applyEnvironment()
     } else if (wasFocused && state == SessionState.VISIBLE) {
       wasFocused = false
       playback.pause()
@@ -151,6 +197,8 @@ class QuestActivity : AppSystemActivity() {
   }
 
   override fun onSpatialShutdown() {
+    ui.removeCallbacks(disarmSave)
+    home?.close()
     playback.surface(null)
     playback.close()
     super.onSpatialShutdown()
@@ -168,6 +216,7 @@ class QuestActivity : AppSystemActivity() {
   }
 
   private fun controlsView(ctx: Context): View {
+    val frame = FrameLayout(ctx)
     val root =
         LinearLayout(ctx).apply {
           orientation = LinearLayout.VERTICAL
@@ -176,6 +225,7 @@ class QuestActivity : AppSystemActivity() {
         }
     val controls = playback.controls()
     (controls.parent as? ViewGroup)?.removeView(controls)
+    enlarge(controls)
     root.addView(
         controls,
         LinearLayout.LayoutParams(
@@ -185,57 +235,243 @@ class QuestActivity : AppSystemActivity() {
         ),
     )
 
-    val row =
-        LinearLayout(ctx).apply {
-          orientation = LinearLayout.HORIZONTAL
-          gravity = Gravity.CENTER_VERTICAL
-        }
-    envButton = Button(ctx).apply { setOnClickListener { toggleEnvironment() } }
-    row.addView(envButton)
-    row.addView(Button(ctx).apply { text = "Subs nearer"; setOnClickListener { moveSubtitles(-DEPTH_STEP) } })
-    row.addView(Button(ctx).apply { text = "Subs farther"; setOnClickListener { moveSubtitles(DEPTH_STEP) } })
-    depthLabel = TextView(ctx).apply { setTextColor(Color.LTGRAY); setPadding(16, 0, 0, 0) }
-    row.addView(depthLabel)
-    root.addView(row)
+    fun LinearLayout.line(block: LinearLayout.() -> Unit) {
+      root.addView(
+          LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            block()
+          },
+          LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+      )
+    }
+    fun LinearLayout.tap(title: String, onClick: () -> Unit): Button =
+        Button(ctx).apply {
+              text = title
+              isAllCaps = false
+              setTextColor(Color.WHITE)
+              setTextSize(TypedValue.COMPLEX_UNIT_SP, TAP_TEXT_SP)
+              minHeight = dp(ctx, TAP_HEIGHT_DP)
+              minimumHeight = minHeight
+              backgroundTintList = ColorStateList.valueOf(BUTTON_TINT)
+              setOnClickListener { onClick() }
+            }
+            .also { addView(it, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)) }
+    fun adjust(change: (ScreenLayout) -> ScreenLayout) {
+      displayLayout = change(displayLayout).clamped()
+      layoutScene()
+      persist()
+      updateLabels()
+    }
+
+    sizeLabel = TextView(ctx).apply {
+      setTextColor(Color.WHITE)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+      setPadding(8, 0, 8, 8)
+    }
+    root.addView(sizeLabel)
+    root.line {
+      tap("Smaller") { adjust { it.copy(size = it.size - ScreenLayout.SIZE_STEP) } }
+      tap("Larger") { adjust { it.copy(size = it.size + ScreenLayout.SIZE_STEP) } }
+      tap("Nearer") { adjust { it.copy(distance = it.distance - ScreenLayout.DISTANCE_STEP) } }
+      tap("Farther") { adjust { it.copy(distance = it.distance + ScreenLayout.DISTANCE_STEP) } }
+    }
+    root.line {
+      tap("Tilt down") { adjust { it.copy(elevation = it.elevation - ScreenLayout.ELEVATION_STEP) } }
+      tap("Tilt up") { adjust { it.copy(elevation = it.elevation + ScreenLayout.ELEVATION_STEP) } }
+      tap("Subs nearer") { moveSubtitles(-DEPTH_STEP) }
+      tap("Subs farther") { moveSubtitles(DEPTH_STEP) }
+      tap("Reset") { adjust { ScreenLayout(aspect = it.aspect) } }
+    }
+    root.line {
+      slotButtons = PresetSlot.values().associateWith { slot -> tap(slot.label) { usePreset(slot) } }
+      saveButton = tap("Save…") { armSave(!saveArmed) }
+      resetSlotsButton = tap("Reset slots") {
+        presets.resetAll()
+        armSave(false)
+        updateLabels("Couch, desk and bed restored to defaults")
+      }
+    }
+    val pill = Button(ctx).apply {
+      text = "Show controls"
+      isAllCaps = false
+      setTextColor(Color.WHITE)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, PILL_TEXT_SP)
+      setBackgroundColor(Color.argb(190, 20, 20, 24))
+      setOnClickListener { setCollapsed(false) }
+    }
+    home?.close()
+    val browser = HomePanel(ctx,
+        play = { account, title, resume ->
+          showPlayer()
+          playback.openTitle(account, title, resume)
+        },
+        lab = { showPlayer(); playback.lab(false) },
+        demo = { showPlayer(); playback.lab(true) },
+    )
+    home = browser
+    root.line {
+      passthroughButton = tap("Passthrough") { setPassthrough(true) }
+      voidButton = tap("Void") { setPassthrough(false) }
+      tap("Hide controls") { setCollapsed(true) }
+      tap("Back") {
+        playback.back()
+        watching = false
+        controlsCollapsed = false
+        armSave(false)
+        applyEnvironment()
+        layoutScene()
+        syncControls()
+        browser.refresh()
+      }
+    }
+    frame.addView(root, FrameLayout.LayoutParams(-1, -1))
+    frame.addView(pill, FrameLayout.LayoutParams(-1, -1))
+    frame.addView(browser.view)
+    syncControls = {
+      root.visibility = if (watching && !controlsCollapsed) View.VISIBLE else View.GONE
+      pill.visibility = if (watching && controlsCollapsed) View.VISIBLE else View.GONE
+      browser.view.visibility = if (watching) View.GONE else View.VISIBLE
+    }
     updateLabels()
-    return root
+    armSave(false)
+    syncControls()
+    return frame
   }
 
-  private fun toggleEnvironment() {
-    passthrough = !passthrough
+  private fun showPlayer() {
+    watching = true
+    applyEnvironment()
+    syncControls()
+    layoutScene()
+  }
+
+  private fun setCollapsed(collapsed: Boolean) {
+    controlsCollapsed = collapsed
+    armSave(false)
+    syncControls()
+    layoutScene()
+  }
+
+  /** Android controls are read from a metre away on a scaled panel: bigger text and tap targets. */
+  private fun enlarge(view: View) {
+    when (view) {
+      is Button -> {
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, TAP_TEXT_SP)
+        view.minHeight = dp(view.context, TAP_HEIGHT_DP)
+        view.minimumHeight = view.minHeight
+        view.minWidth = 0
+        view.minimumWidth = 0
+      }
+      is TextView -> {
+        val floor = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_SP, READABLE_TEXT_SP, view.resources.displayMetrics)
+        if (view.textSize < floor) view.setTextSize(TypedValue.COMPLEX_UNIT_SP, READABLE_TEXT_SP)
+      }
+      is ViewGroup -> for (i in 0 until view.childCount) enlarge(view.getChildAt(i))
+    }
+  }
+
+  private fun dp(ctx: Context, value: Float) =
+      TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, ctx.resources.displayMetrics).toInt()
+
+  private fun usePreset(slot: PresetSlot) {
+    if (saveArmed) {
+      presets.save(slot, displayLayout)
+      armSave(false)
+      updateLabels("Saved ${slot.label}")
+    } else {
+      displayLayout = presets.load(slot).applyTo(displayLayout)
+      layoutScene()
+      persist()
+      updateLabels("Loaded ${slot.label}")
+    }
+  }
+
+  /** Saving is a two-step action (Save…, then a slot) so a stray tap never overwrites a preset. */
+  private fun armSave(armed: Boolean) {
+    saveArmed = armed
+    ui.removeCallbacks(disarmSave)
+    if (armed) ui.postDelayed(disarmSave, SAVE_TIMEOUT_MS)
+    for ((slot, button) in slotButtons) button.text = if (armed) "Save ${slot.label}" else slot.label
+    saveButton?.text = if (armed) "Cancel" else "Save…"
+    resetSlotsButton?.visibility = if (armed) View.VISIBLE else View.GONE
+  }
+
+  private fun layoutScene() {
+    val placement =
+        if (watching) displayLayout.controlsPlacement(controlsCollapsed)
+        else ControlsPlacement(pitch = 0f, distance = 1.5f, scale = 1f)
+    controlEntity?.setComponents(listOf(
+        Transform(atPitch(placement.pitch, placement.distance)),
+        Scale(Vector3(placement.scale, placement.scale, 1f)),
+    ))
+    placeScreen()
+  }
+
+  private fun atPitch(pitch: Float, distance: Float): Pose {
+    val rotation = Quaternion(pitch, 0f, 0f)
+    return Pose(rotation * Vector3(0f, 0f, distance), rotation)
+  }
+
+  private fun placeScreen() {
+    val settings = displayLayout
+    // Keep the surface alive between plays, behind the viewer while browsing.
+    val pitch = if (watching) -settings.elevation else 180f
+    screenEntity?.setComponents(listOf(
+        Transform(atPitch(pitch, settings.distance)),
+        Scale(Vector3(settings.widthScale, settings.heightScale, 1f)),
+    ))
+    placeSubtitles()
+  }
+
+  /** Instant switch: only the compositor's passthrough layer changes, playback is untouched. */
+  private fun setPassthrough(enabled: Boolean) {
+    passthrough = enabled
+    prefs.edit().putBoolean("passthrough", enabled).apply()
     applyEnvironment()
   }
 
   private fun applyEnvironment() {
-    scene.enablePassthrough(passthrough)
+    // Browsing always shows the room so the library can be used safely; watching uses the choice.
+    scene.enablePassthrough(!watching || passthrough)
     updateLabels()
   }
 
   private fun moveSubtitles(delta: Float) {
-    subtitleDistance = (subtitleDistance + delta).coerceIn(MIN_SUBTITLE_DISTANCE, SCREEN_DISTANCE - 0.02f)
+    val depth = (displayLayout.subtitleDistance + delta).coerceIn(1f, displayLayout.distance - .02f)
+    displayLayout = displayLayout.copy(subtitleOffset = displayLayout.distance - depth).clamped()
     placeSubtitles()
+    persist()
     updateLabels()
   }
 
-  /**
-   * Keeps the subtitles at the same angle and apparent size (bottom of the screen) while their
-   * depth changes, so only the stereo depth moves.
-   */
   private fun placeSubtitles() {
-    val k = subtitleDistance / SCREEN_DISTANCE
-    val y = 0f
-    subtitleEntity?.setComponents(
-        listOf(
-            Transform(Pose(Vector3(0f, y, subtitleDistance), Quaternion(0f, 0f, 0f))),
-            Scale(Vector3(k, k, 1f)),
-        ),
-    )
+    val layout = displayLayout
+    val k = layout.subtitleScale
+    subtitleEntity?.setComponents(listOf(
+        Transform(atPitch(if (watching) -layout.elevation else 180f, layout.subtitleDistance)),
+        Scale(Vector3(layout.widthScale * k, layout.heightScale * k, 1f)),
+    ))
   }
 
-  private fun updateLabels() {
+  private fun persist() {
+    prefs.edit()
+        .putFloat("size", displayLayout.size)
+        .putFloat("distance", displayLayout.distance)
+        .putFloat("elevation", displayLayout.elevation)
+        .putFloat("subtitleOffset", displayLayout.subtitleOffset)
+        .apply()
+  }
+
+  private fun updateLabels(note: String? = null) {
     runOnUiThread {
-      envButton?.text = if (passthrough) "Void" else "Passthrough"
-      depthLabel?.text = "Subs %.2f m".format(subtitleDistance)
+      val active = ColorStateList.valueOf(ACTIVE_TINT)
+      val idle = ColorStateList.valueOf(BUTTON_TINT)
+      val room = !watching || passthrough
+      passthroughButton?.backgroundTintList = if (room) active else idle
+      voidButton?.backgroundTintList = if (room) idle else active
+      sizeLabel?.text = note ?: "%.0f%%  ·  %.2f m away  ·  tilt %.0f°  ·  subtitles %.2f m".format(
+          displayLayout.size * 100, displayLayout.distance, displayLayout.elevation, displayLayout.subtitleDistance)
     }
   }
 
@@ -250,7 +486,14 @@ class QuestActivity : AppSystemActivity() {
     private const val SCREEN_HEIGHT = 1.8f
     private const val SUBTITLE_WIDTH = SCREEN_WIDTH
     private const val SUBTITLE_HEIGHT = SCREEN_HEIGHT
-    private const val MIN_SUBTITLE_DISTANCE = 1.0f
     private const val DEPTH_STEP = 0.25f
+
+    private const val TAP_HEIGHT_DP = 80f
+    private const val TAP_TEXT_SP = 22f
+    private const val READABLE_TEXT_SP = 20f
+    private const val PILL_TEXT_SP = 80f
+    private const val SAVE_TIMEOUT_MS = 8000L
+    private val BUTTON_TINT = Color.rgb(38, 63, 86)
+    private val ACTIVE_TINT = Color.rgb(24, 120, 112)
   }
 }

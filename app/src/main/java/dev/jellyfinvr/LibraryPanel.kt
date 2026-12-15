@@ -1,0 +1,970 @@
+package dev.jellyfinvr
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import android.os.Handler
+import android.os.Looper
+import android.text.TextUtils
+import android.util.LruCache
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
+/** Floating library surface. Construct and call its public methods on the main thread. */
+class LibraryPanel(
+    private val context: Context,
+    private val account: Account,
+    private val onPlay: (Title, Boolean) -> Unit,
+    private val onAccounts: () -> Unit,
+    private val onLab: () -> Unit,
+    private val onExpired: () -> Unit = onAccounts,
+) {
+  private val midnight = Color.rgb(10, 18, 31)
+  private val surface = Color.rgb(19, 32, 49)
+  private val raised = Color.rgb(29, 46, 65)
+  private val aqua = Color.rgb(99, 235, 214)
+  private val ink = Color.rgb(236, 246, 250)
+  private val muted = Color.rgb(164, 186, 203)
+  private val warning = Color.rgb(255, 184, 160)
+  private val main = Handler(Looper.getMainLooper())
+  private val client = JellyfinClient(account.server, account.deviceId)
+  private val requests: ExecutorService = Executors.newFixedThreadPool(2)
+  private val posters = ThreadPoolExecutor(
+      3, 3, 15, TimeUnit.SECONDS, ArrayBlockingQueue(48),
+      ThreadPoolExecutor.DiscardPolicy(),
+  )
+  private val images = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+  }
+  @Volatile private var closed = false
+  private var recovering = false
+  private var generation = 0
+  private val pending = mutableListOf<Future<*>>()
+  private var imageGeneration = 0
+  private var loading = false
+  private var items = emptyList<Title>()
+  private var selected: Title? = null
+  private var detailVersion = 0
+  private var mutationBusy = false
+  private var detailMessage = ""
+  /** A favourite or watched change was saved; the current view reloads when details close. */
+  private var stale = false
+  private data class Location(
+      val section: String,
+      val heading: String,
+      val parentId: String? = null,
+      val query: String = "",
+      val sort: String = LibrarySort.NAME,
+      val filter: String = LibraryFilter.ALL,
+      var page: Int = 0,
+      var scroll: Int = 0,
+  )
+  /** One row of the home view. */
+  private inner class Shelf(val section: String, val title: String) {
+    var items = emptyList<Title>()
+    var state = SHELF_LOADING
+    val view = column()
+  }
+  private val shelves = listOf(
+      Shelf("resume", "Continue watching"),
+      Shelf("next", "Next up"),
+      Shelf("latest", "Recently added"),
+  )
+  private var location = Location("home", "Home")
+  private val history = ArrayDeque<Location>()
+  private val remembered = mutableMapOf<String, Location>()
+  private val navButtons = mutableMapOf<String, Button>()
+  private val root = LinearLayout(context)
+  val view: View get() = root
+  private val body = FrameLayout(context)
+  private val browse = LinearLayout(context)
+  private val heading = label("", 29, ink, true)
+  private val subtitle = label("", 15, muted)
+  private val back = button("‹  Back") { goBack() }
+  private val search = EditText(context)
+  private val searchRow = LinearLayout(context)
+  private val controls = HorizontalScrollView(context)
+  private val chips = LinearLayout(context)
+  private val message = label("", 17, muted)
+  private val progress = ProgressBar(context)
+  private val scroll = ScrollView(context)
+  private val grid = LinearLayout(context)
+  private val empty = LinearLayout(context)
+  private val emptyTitle = label("", 25, ink, true)
+  private val emptyText = label("", 18, muted)
+  private val retry = button("Try again") { load() }
+  private val emptyAction = button("Browse movies", true) { navigate("movies", "Movies") }
+  private val pager = LinearLayout(context)
+  private val previous = button("‹  Previous") { changePage(-1) }
+  private val next = button("Next  ›") { changePage(1) }
+  private val pageLabel = label("Page 1", 17, muted)
+  private var detail: View? = null
+
+  init {
+    root.orientation = LinearLayout.HORIZONTAL
+    root.layoutParams = ViewGroup.LayoutParams(dp(1200), dp(720))
+    root.background = shape(midnight, 24)
+    root.clipToOutline = true
+    buildRail()
+    root.addView(body, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+    buildBrowse()
+    load()
+  }
+
+  fun refresh() {
+    if (closed || mutationBusy) return
+    location.scroll = scroll.scrollY
+    hideDetails()
+    load()
+  }
+
+  fun close() {
+    if (closed) return
+    closed = true
+    generation++
+    imageGeneration++
+    cancelRequests()
+    requests.shutdownNow()
+    posters.shutdownNow()
+    main.removeCallbacksAndMessages(null)
+    synchronized(images) { images.evictAll() }
+    clearImages(root)
+    root.removeAllViews()
+  }
+
+  private fun buildRail() {
+    val rail = column().apply {
+      background = shape(Color.rgb(14, 25, 41), 0)
+      setPadding(dp(18), dp(22), dp(18), dp(18))
+    }
+    root.addView(rail, LinearLayout.LayoutParams(dp(216), ViewGroup.LayoutParams.MATCH_PARENT))
+    rail.addView(label("JELLYFIN", 22, ink, true))
+    rail.addView(label("YOUR PRIVATE CINEMA", 10, aqua, true).apply {
+      letterSpacing = .16f
+    }, linear(-1, 24))
+    rail.addView(space(8))
+    val navScroll = ScrollView(context).apply { isVerticalScrollBarEnabled = false }
+    val nav = column()
+    navScroll.addView(nav, ViewGroup.LayoutParams(-1, -2))
+    rail.addView(navScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+    SECTIONS.forEach { (section, title) ->
+      val item = button(title) { navigate(section, title) }.apply {
+        gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        textSize = 15f
+        setPadding(dp(14), 0, dp(6), 0)
+      }
+      navButtons[section] = item
+      nav.addView(item, linear(-1, 42).apply { bottomMargin = dp(5) })
+    }
+    rail.addView(button("Playback lab", false) { if (!closed) onLab() }, linear(-1, 44).apply {
+      topMargin = dp(8)
+    })
+    rail.addView(button("${account.name}  ·  Accounts", false) {
+      if (!closed) onAccounts()
+    }.apply { textSize = 14f }, linear(-1, 44).apply { topMargin = dp(8) })
+  }
+
+  private fun buildBrowse() {
+    browse.orientation = LinearLayout.VERTICAL
+    browse.setPadding(dp(28), dp(20), dp(28), dp(16))
+    body.addView(browse, FrameLayout.LayoutParams(-1, -1))
+    val header = row()
+    val titles = column()
+    titles.addView(heading)
+    titles.addView(subtitle, linear(-1, 28))
+    header.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
+    header.addView(back, linear(108, 48))
+    header.addView(button("Refresh") { refresh() }, linear(112, 48).apply {
+      leftMargin = dp(12)
+    })
+    browse.addView(header, linear(-1, 76))
+    searchRow.gravity = Gravity.CENTER_VERTICAL
+    search.hint = "Search films, series, episodes…"
+    search.setTextColor(ink)
+    search.setHintTextColor(muted)
+    search.textSize = 20f
+    search.isSingleLine = true
+    search.imeOptions = EditorInfo.IME_ACTION_SEARCH
+    search.inputType = android.text.InputType.TYPE_CLASS_TEXT
+    search.background = shape(surface, 12, Color.rgb(57, 83, 104))
+    search.setPadding(dp(16), 0, dp(16), 0)
+    search.setOnEditorActionListener { _, action, event ->
+      if (action == EditorInfo.IME_ACTION_SEARCH ||
+          (event?.keyCode == android.view.KeyEvent.KEYCODE_ENTER &&
+              event.action == android.view.KeyEvent.ACTION_UP)) {
+        submitSearch()
+        true
+      } else false
+    }
+    searchRow.addView(search, LinearLayout.LayoutParams(0, dp(52), 1f))
+    searchRow.addView(button("Search", true) { submitSearch() }, linear(120, 52).apply {
+      leftMargin = dp(12)
+    })
+    browse.addView(searchRow, linear(-1, 64))
+    controls.isHorizontalScrollBarEnabled = false
+    chips.orientation = LinearLayout.HORIZONTAL
+    chips.gravity = Gravity.CENTER_VERTICAL
+    controls.addView(chips, ViewGroup.LayoutParams(-2, -1))
+    browse.addView(controls, linear(-1, 52))
+    val status = row()
+    status.addView(message, LinearLayout.LayoutParams(0, dp(34), 1f))
+    status.addView(progress, linear(24, 24))
+    browse.addView(status, linear(-1, 40))
+    val stage = FrameLayout(context)
+    browse.addView(stage, LinearLayout.LayoutParams(-1, 0, 1f))
+    scroll.isFillViewport = true
+    scroll.clipToPadding = false
+    scroll.setPadding(0, 0, dp(4), dp(8))
+    grid.orientation = LinearLayout.VERTICAL
+    scroll.addView(grid, ViewGroup.LayoutParams(-1, -2))
+    stage.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+    empty.orientation = LinearLayout.VERTICAL
+    empty.gravity = Gravity.CENTER
+    empty.addView(emptyTitle)
+    empty.addView(emptyText, linear(-2, -2).apply { topMargin = dp(14) })
+    empty.addView(retry, linear(176, 52).apply { topMargin = dp(26) })
+    empty.addView(emptyAction, linear(196, 52).apply { topMargin = dp(12) })
+    emptyText.gravity = Gravity.CENTER
+    stage.addView(empty, FrameLayout.LayoutParams(-1, -1))
+    pager.orientation = LinearLayout.HORIZONTAL
+    pager.gravity = Gravity.CENTER_VERTICAL
+    pager.addView(previous, linear(146, 48))
+    pager.addView(pageLabel.apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(0, dp(48), 1f))
+    pager.addView(next, linear(146, 48))
+    browse.addView(pager, linear(-1, 56).apply { topMargin = dp(8) })
+  }
+
+  private fun navigate(section: String, title: String) {
+    if (closed || mutationBusy) return
+    location.scroll = scroll.scrollY
+    val top = history.firstOrNull() ?: location
+    remembered[top.section] = top.copy()
+    history.clear()
+    hideKeyboard()
+    hideDetails()
+    location = remembered[section]?.copy() ?: Location(section, title)
+    search.setText(location.query)
+    load()
+  }
+
+  private fun submitSearch() {
+    if (closed || mutationBusy) return
+    hideKeyboard()
+    location = Location("search", "Search library", query = search.text.toString().trim())
+    history.clear()
+    hideDetails()
+    load()
+  }
+
+  private fun choose(sort: String = location.sort, filter: String = location.filter) {
+    if (closed || mutationBusy || (sort == location.sort && filter == location.filter)) return
+    location = location.copy(sort = sort, filter = filter, page = 0, scroll = 0)
+    load()
+  }
+
+  private fun changePage(delta: Int) {
+    if (loading || closed || mutationBusy) return
+    location.page = (location.page + delta).coerceAtLeast(0)
+    location.scroll = 0
+    load()
+  }
+
+  private fun goBack() {
+    if (mutationBusy) return
+    if (selected != null) closeDetails()
+    else if (history.isNotEmpty()) {
+      location = history.removeLast()
+      load()
+    }
+  }
+
+  private fun openChildren(title: Title) {
+    if (closed || mutationBusy) return
+    location.scroll = scroll.scrollY
+    history.addLast(location.copy())
+    val section = if (title.type.equals("Playlist", true)) "playlist" else "children"
+    location = Location(section, title.name, title.id)
+    stale = false
+    hideDetails()
+    load()
+  }
+
+  private fun updateHeader() {
+    heading.text = location.heading
+    subtitle.text = when {
+      history.isNotEmpty() -> "${history.first().heading}  /  ${location.heading}"
+      location.section == "search" -> "Find your next great watch"
+      else -> "${account.name}’s library  ·  Ready when you are"
+    }
+    back.visibility = if (history.isNotEmpty()) View.VISIBLE else View.GONE
+    searchRow.visibility = if (location.section == "search") View.VISIBLE else View.GONE
+    pager.visibility = if (location.section == "home") View.GONE else View.VISIBLE
+    renderControls()
+    val active = history.firstOrNull()?.section ?: location.section
+    navButtons.forEach { (section, button) ->
+      val chosen = section == active
+      button.background = interactive(if (chosen) Color.rgb(31, 73, 78) else Color.TRANSPARENT)
+      button.setTextColor(if (chosen) aqua else muted)
+      button.isSelected = chosen
+    }
+  }
+
+  /** Sort and filter chips for the sections that offer them. */
+  private fun renderControls() {
+    chips.removeAllViews()
+    val sortable = LibrarySections.sortable(location.section)
+    val filters = LibrarySections.filters(location.section)
+    controls.visibility = if (sortable || filters.isNotEmpty()) View.VISIBLE else View.GONE
+    fun group(name: String, choices: List<Pair<String, String>>, current: String, pick: (String) -> Unit) {
+      if (chips.childCount > 0) chips.addView(View(context), linear(18, 1))
+      chips.addView(label(name.uppercase(), 11, muted, true).apply { letterSpacing = .12f },
+          linear(-2, -2).apply { rightMargin = dp(8) })
+      choices.forEach { (key, text) ->
+        val on = key == current
+        chips.addView(button(text, on) { pick(key) }.apply {
+          textSize = 14f
+          isSelected = on
+          contentDescription = "$name: $text${if (on) ", selected" else ""}"
+          setPadding(dp(14), 0, dp(14), 0)
+        }, LinearLayout.LayoutParams(-2, dp(40)).apply { rightMargin = dp(6) })
+      }
+    }
+    if (sortable) group("Sort", LibrarySort.choices, location.sort) { choose(sort = it) }
+    if (filters.isNotEmpty()) group("Show", filters, location.filter) { choose(filter = it) }
+  }
+
+  private fun cancelRequests() {
+    pending.forEach { it.cancel(true) }
+    pending.clear()
+  }
+
+  private fun submit(task: () -> Unit) {
+    if (closed) return
+    try {
+      pending += requests.submit(task)
+    } catch (_: java.util.concurrent.RejectedExecutionException) {
+    }
+    pending.removeAll { it.isDone }
+  }
+
+  private fun load() {
+    if (closed || recovering) return
+    val ticket = ++generation
+    imageGeneration++
+    posters.queue.clear()
+    cancelRequests()
+    stale = false
+    loading = true
+    items = emptyList()
+    grid.removeAllViews()
+    empty.visibility = View.GONE
+    progress.visibility = View.VISIBLE
+    message.text = "Loading your library…"
+    previous.isEnabled = false
+    next.isEnabled = false
+    pageLabel.text = "Page ${location.page + 1}"
+    updateHeader()
+    if (location.section == "home") {
+      loadHome(ticket)
+      return
+    }
+    if (location.section == "search" && location.query.isBlank()) {
+      loading = false
+      progress.visibility = View.GONE
+      showEmpty("Something in mind?", "Search your library by title.", false)
+      message.text = "Search Jellyfin"
+      return
+    }
+    val requested = location.copy()
+    submit {
+      try {
+        val result = client.page(account, requested.section, requested.parentId,
+            requested.query, requested.page * PAGE_SIZE, PAGE_SIZE, requested.sort, requested.filter)
+        post {
+          if (ticket != generation) return@post
+          loading = false
+          progress.visibility = View.GONE
+          items = result.items
+          renderGrid()
+          showGridStatus(requested, result.more)
+        }
+      } catch (error: Exception) {
+        post {
+          if (ticket != generation) return@post
+          loading = false
+          progress.visibility = View.GONE
+          if (!sessionExpired(error)) {
+            message.text = "Library unavailable"
+            showEmpty("Couldn’t load your library", "Check your server connection and try again.", true)
+            previous.isEnabled = requested.page > 0
+          }
+        }
+      }
+    }
+  }
+
+  private fun showGridStatus(requested: Location, more: Boolean) {
+    val first = requested.page * PAGE_SIZE
+    message.text = if (items.isEmpty()) "No titles on this page" else
+      "${first + 1}–${first + items.size}  ·  ${if (requested.section == "search") "Search results" else "Your collection"}"
+    empty.visibility = View.GONE
+    if (items.isEmpty()) {
+      val filtered = requested.filter != LibraryFilter.ALL
+      showEmpty(
+          when {
+            requested.page > 0 -> "You’ve reached the end"
+            filtered -> "No matches"
+            else -> "Nothing here yet"
+          },
+          when {
+            requested.page > 0 -> "Use Previous to return to your collection."
+            requested.section == "search" -> "Try a different title or a shorter search."
+            filtered -> "Nothing matches this filter. Choose All to see everything."
+            requested.section == "playlist" || requested.section == "children" ->
+              "There’s nothing here this app can play."
+            else -> "Choose another collection, or refresh after adding titles."
+          }, false)
+    }
+    previous.isEnabled = requested.page > 0
+    next.isEnabled = more
+  }
+
+  private fun loadHome(ticket: Int) {
+    message.text = "Picking up where you left off…"
+    grid.removeAllViews()
+    shelves.forEach { shelf ->
+      (shelf.view.parent as? ViewGroup)?.removeView(shelf.view)
+      grid.addView(shelf.view, LinearLayout.LayoutParams(-1, -2))
+      fetchShelf(shelf, ticket)
+    }
+    scroll.post { if (!closed) scroll.scrollTo(0, location.scroll) }
+  }
+
+  private fun fetchShelf(shelf: Shelf, ticket: Int) {
+    shelf.state = SHELF_LOADING
+    shelf.items = emptyList()
+    renderShelf(shelf)
+    homeStatus()
+    submit {
+      try {
+        val result = client.page(account, shelf.section, start = 0, limit = SHELF_SIZE)
+        post {
+          if (ticket != generation) return@post
+          shelf.items = result.items
+          shelf.state = SHELF_READY
+          renderShelf(shelf)
+          homeStatus()
+        }
+      } catch (error: Exception) {
+        post {
+          if (ticket != generation || sessionExpired(error)) return@post
+          shelf.state = SHELF_FAILED
+          renderShelf(shelf)
+          homeStatus()
+        }
+      }
+    }
+  }
+
+  private fun homeStatus() {
+    if (location.section != "home") return
+    val busy = shelves.any { it.state == SHELF_LOADING }
+    loading = busy
+    progress.visibility = if (busy) View.VISIBLE else View.GONE
+    empty.visibility = View.GONE
+    if (busy) return
+    when {
+      shelves.all { it.state == SHELF_FAILED } -> {
+        message.text = "Library unavailable"
+        showEmpty("Couldn’t load your library", "Check your server connection and try again.", true)
+      }
+      shelves.all { it.state == SHELF_READY && it.items.isEmpty() } -> {
+        message.text = "Nothing in progress yet"
+        showEmpty("Your library is ready", "Nothing is in progress or newly added. Browse your movies to start watching.",
+            false, action = true)
+      }
+      else -> message.text = "Home  ·  Pick up where you left off"
+    }
+  }
+
+  private fun renderShelf(shelf: Shelf) {
+    val container = shelf.view
+    clearImages(container)
+    container.removeAllViews()
+    if (shelf.state == SHELF_READY && shelf.items.isEmpty()) {
+      container.visibility = View.GONE
+      return
+    }
+    container.visibility = View.VISIBLE
+    val top = row()
+    top.addView(label(shelf.title, 21, ink, true), LinearLayout.LayoutParams(0, -2, 1f))
+    top.addView(button("See all  ›") {
+      navigate(shelf.section, SECTIONS.first { it.first == shelf.section }.second)
+    }.apply { textSize = 14f }, linear(112, 40))
+    container.addView(top, linear(-1, 44))
+    when (shelf.state) {
+      SHELF_LOADING -> container.addView(label("Loading ${shelf.title.lowercase()}…", 16, muted).apply {
+        gravity = Gravity.CENTER_VERTICAL
+      }, linear(-1, 72))
+      SHELF_FAILED -> {
+        val line = row()
+        line.addView(label("Couldn’t load ${shelf.title.lowercase()}.", 16, warning), LinearLayout.LayoutParams(0, -2, 1f))
+        line.addView(button("Try again") { if (!mutationBusy) fetchShelf(shelf, generation) }, linear(132, 44))
+        container.addView(line, linear(-1, 72))
+      }
+      else -> {
+        val strip = HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false; clipToPadding = false }
+        val cards = row().apply { gravity = Gravity.TOP }
+        strip.addView(cards, ViewGroup.LayoutParams(-2, -2))
+        shelf.items.forEachIndexed { index, title ->
+          cards.addView(card(title, SHELF_ART, 0), linear(SHELF_WIDTH, SHELF_ART + 84).apply {
+            if (index > 0) leftMargin = dp(14)
+          })
+        }
+        container.addView(strip, linear(-1, SHELF_ART + 84))
+      }
+    }
+    container.addView(space(18))
+  }
+
+  private fun showEmpty(title: String, description: String, canRetry: Boolean, action: Boolean = false) {
+    emptyTitle.text = title
+    emptyText.text = description
+    retry.visibility = if (canRetry) View.VISIBLE else View.GONE
+    emptyAction.visibility = if (action) View.VISIBLE else View.GONE
+    empty.visibility = View.VISIBLE
+  }
+
+  /** Episodes of one season read best as wide stills; everything else as posters. */
+  private fun wideGrid() = location.section == "children" && items.isNotEmpty() &&
+      items.all { it.type.equals("Episode", true) }
+
+  private fun renderGrid() {
+    clearImages(grid)
+    grid.removeAllViews()
+    val wide = wideGrid()
+    val columns = if (wide) 3 else 4
+    val art = if (wide) 168 else 286
+    items.chunked(columns).forEach { chunk ->
+      val line = row()
+      line.gravity = Gravity.TOP
+      chunk.forEachIndexed { index, title ->
+        line.addView(card(title, art, if (wide) 1 else -1), LinearLayout.LayoutParams(0, dp(art + 92), 1f).apply {
+          if (index > 0) leftMargin = dp(14)
+        })
+      }
+      repeat(columns - chunk.size) { line.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f).apply {
+        leftMargin = dp(14)
+      }) }
+      grid.addView(line, linear(-1, art + 106))
+    }
+    scroll.post { if (!closed) scroll.scrollTo(0, location.scroll) }
+  }
+
+  /** A title tile. [style] is 1 for wide art, -1 for posters in a grid, 0 for posters on a shelf. */
+  private fun card(title: Title, artHeight: Int, style: Int): View {
+    val tile = column().apply {
+      background = interactive(surface)
+      setPadding(dp(8), dp(8), dp(8), dp(9))
+      isFocusable = true
+      isClickable = true
+      contentDescription = listOf(title.name, title.subtitle,
+          if (title.resumeMs > 0) "continue watching" else "",
+          if (title.played) "watched" else "", if (title.favorite) "favourite" else "")
+          .filter { it.isNotBlank() }.joinToString(", ")
+      setOnClickListener { showDetails(title) }
+    }
+    val (art, image, placeholder) = artwork(title, 10, compact = true)
+    tile.addView(art, linear(-1, artHeight))
+    loadPoster(image, placeholder, title, wide = style == 1)
+    val badges = listOfNotNull(
+        if (title.favorite) "♥" else null,
+        if (title.played) "WATCHED" else null,
+    ).joinToString("  ")
+    if (badges.isNotBlank()) art.addView(label(badges, 11, aqua, true).apply {
+      setPadding(dp(8), dp(5), dp(8), dp(5))
+      background = shape(Color.argb(230, 10, 22, 31), 8)
+    }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+      setMargins(dp(6), dp(6), dp(6), 0)
+    })
+    if (title.resumeMs > 0 && title.durationMs > 0) {
+      val track = LinearLayout(context).apply { setBackgroundColor(Color.rgb(55, 73, 88)) }
+      val fraction = (title.resumeMs.toDouble() / title.durationMs).coerceIn(.01, .99).toFloat()
+      track.addView(View(context).apply { setBackgroundColor(aqua) }, LinearLayout.LayoutParams(0, -1, fraction))
+      track.addView(View(context), LinearLayout.LayoutParams(0, -1, 1f - fraction))
+      art.addView(track, FrameLayout.LayoutParams(-1, dp(5), Gravity.BOTTOM))
+    }
+    tile.addView(label(title.name, if (style == 0) 15 else 17, ink, true).apply {
+      maxLines = 2
+      ellipsize = TextUtils.TruncateAt.END
+    }, linear(-1, if (style == 0) 40 else 46).apply { topMargin = dp(7) })
+    tile.addView(label(title.subtitle.ifBlank { typeName(title) }, 13, muted).apply {
+      maxLines = 1
+      ellipsize = TextUtils.TruncateAt.END
+    }, linear(-1, 20))
+    return tile
+  }
+
+  /**
+   * Artwork frame with a quiet named placeholder underneath, shown until (or instead of) the
+   * image. Each title gets its own tint, so missing art never repeats one big glyph.
+   */
+  private fun artwork(title: Title, radius: Int, compact: Boolean): Triple<FrameLayout, ImageView, View> {
+    val hue = (((title.id.hashCode() * -1640531535) ushr 1) % 360).toFloat()
+    val art = FrameLayout(context).apply {
+      background = shape(raised, radius)
+      clipToOutline = true
+    }
+    val placeholder = column().apply {
+      gravity = Gravity.CENTER
+      setPadding(dp(14), dp(14), dp(14), dp(14))
+      importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+      background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(
+          Color.HSVToColor(floatArrayOf(hue, .38f, .34f)), Color.HSVToColor(floatArrayOf((hue + 40) % 360, .45f, .18f))))
+    }
+    placeholder.addView(label(typeName(title).uppercase(), 11, aqua, true).apply {
+      letterSpacing = .14f
+      gravity = Gravity.CENTER
+    })
+    placeholder.addView(label(title.name, if (compact) 17 else 23, ink, true).apply {
+      gravity = Gravity.CENTER
+      maxLines = 4
+      ellipsize = TextUtils.TruncateAt.END
+    }, linear(-1, -2).apply { topMargin = dp(8) })
+    art.addView(placeholder, FrameLayout.LayoutParams(-1, -1))
+    val image = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+    art.addView(image, FrameLayout.LayoutParams(-1, -1))
+    return Triple(art, image, placeholder)
+  }
+
+  private fun typeName(title: Title) = when (title.type) {
+    "BoxSet" -> "Collection"
+    "" -> "Title"
+    else -> title.type
+  }
+
+  private fun showDetails(title: Title) {
+    if (closed || mutationBusy) return
+    selected = title
+    detailMessage = ""
+    renderDetails()
+  }
+
+  private fun renderDetails() {
+    val title = selected ?: return
+    detail?.let { clearImages(it); body.removeView(it) }
+    val version = ++detailVersion
+    val panel = column().apply {
+      background = shape(midnight, 0)
+      setPadding(dp(28), dp(20), dp(28), dp(24))
+    }
+    detail = panel
+    body.addView(panel, FrameLayout.LayoutParams(-1, -1))
+    val top = row()
+    top.addView(button("‹  Library") { closeDetails() }, linear(136, 50))
+    top.addView(label("TITLE DETAILS", 13, muted, true).apply {
+      gravity = Gravity.CENTER_VERTICAL or Gravity.END
+      letterSpacing = .12f
+    }, LinearLayout.LayoutParams(0, dp(50), 1f))
+    panel.addView(top, linear(-1, 72))
+    val content = row().apply { gravity = Gravity.TOP }
+    panel.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
+    val (art, poster, placeholder) = artwork(title, 16, compact = false)
+    content.addView(art, linear(260, 390))
+    loadPoster(poster, placeholder, title, wide = false)
+    val detailScroll = ScrollView(context)
+    content.addView(detailScroll, LinearLayout.LayoutParams(0, -1, 1f).apply { leftMargin = dp(28) })
+    val text = column()
+    detailScroll.addView(text)
+    text.addView(label(typeName(title).uppercase(), 12, aqua, true).apply { letterSpacing = .14f })
+    text.addView(label(title.name, 31, ink, true), linear(-1, -2).apply { topMargin = dp(10) })
+    text.addView(label(listOf(title.subtitle, duration(title.durationMs)).filter { it.isNotBlank() }.joinToString("  ·  "), 17, muted),
+        linear(-1, -2).apply { topMargin = dp(10); bottomMargin = dp(20) })
+    val container = CONTAINERS.any { title.type.equals(it, true) }
+    if (container) {
+      text.addView(button(when {
+        title.type.equals("Series", true) -> "Browse seasons & episodes"
+        title.type.equals("Season", true) -> "Browse episodes"
+        else -> "Browse titles"
+      }, true) {
+        openChildren(title)
+      }, linear(-1, 56))
+    } else {
+      val play = row()
+      play.addView(button(if (title.resumeMs > 0) "Resume  ·  ${position(title.resumeMs)}" else "Play now", true) {
+        if (!closed && !mutationBusy) onPlay(selected ?: title, title.resumeMs > 0)
+      }, LinearLayout.LayoutParams(0, dp(56), 1f))
+      if (title.resumeMs > 0) play.addView(button("Start over") {
+        if (!closed && !mutationBusy) onPlay(selected ?: title, false)
+      }, linear(140, 56).apply { leftMargin = dp(10) })
+      text.addView(play)
+    }
+    val actions = row()
+    val favorite = button(if (title.favorite) "♥  Favorited" else "♡  Favorite") {
+      mutate(title, version, true)
+    }
+    val watched = button(if (title.played) "✓  Watched" else "Mark watched") {
+      mutate(title, version, false)
+    }
+    favorite.isEnabled = !mutationBusy
+    watched.isEnabled = !mutationBusy
+    actions.addView(favorite, LinearLayout.LayoutParams(0, dp(52), 1f))
+    actions.addView(watched, LinearLayout.LayoutParams(0, dp(52), 1f).apply { leftMargin = dp(10) })
+    text.addView(actions, linear(-1, 52).apply { topMargin = dp(12) })
+    text.addView(label(if (mutationBusy) "Saving…" else detailMessage, 15,
+        if (detailMessage.startsWith("Couldn’t")) warning else aqua),
+        linear(-1, -2).apply { topMargin = dp(10); bottomMargin = dp(14) })
+    text.addView(label("THE STORY", 12, muted, true).apply { letterSpacing = .14f })
+    text.addView(label(title.overview.ifBlank { "No overview is available for this title." }, 19, ink).apply {
+      setLineSpacing(dp(5).toFloat(), 1f)
+    }, linear(-1, -2).apply { topMargin = dp(10) })
+  }
+
+  private fun mutate(title: Title, version: Int, favorite: Boolean) {
+    if (closed || mutationBusy || version != detailVersion) return
+    mutationBusy = true
+    renderDetails()
+    // Not tracked in pending: a reload must never cancel a save and leave the panel busy.
+    requests.submit {
+      try {
+        if (favorite) client.favorite(account, title.id, !title.favorite)
+        else client.watched(account, title.id, !title.played)
+        val updated = if (favorite) title.copy(favorite = !title.favorite)
+          else title.copy(played = !title.played, resumeMs = if (!title.played) 0 else title.resumeMs)
+        post {
+          mutationBusy = false
+          applyChange(updated)
+          if (selected?.id == updated.id) {
+            selected = updated
+            detailMessage = "Saved to your library"
+            renderDetails()
+          }
+        }
+      } catch (error: Exception) {
+        post {
+          mutationBusy = false
+          if (!sessionExpired(error) && selected?.id == title.id) {
+            detailMessage = "Couldn’t save. Check your connection and try again."
+            renderDetails()
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Shows a saved change at once, dropping the title where it no longer belongs (an unfavourited
+   * title in Favorites, a watched one in Continue watching), and marks the view for a reload when
+   * details close so server-side effects such as a new Next up episode appear.
+   */
+  private fun applyChange(updated: Title) {
+    stale = true
+    fun List<Title>.apply(section: String, filter: String) = mapNotNull {
+      if (it.id != updated.id) it else updated.takeIf { title -> LibrarySections.keeps(section, filter, title) }
+    }
+    if (location.section == "home") {
+      shelves.forEach { shelf ->
+        if (shelf.state != SHELF_READY || shelf.items.none { it.id == updated.id }) return@forEach
+        shelf.items = shelf.items.apply(shelf.section, LibraryFilter.ALL)
+        renderShelf(shelf)
+      }
+      homeStatus()
+    } else if (!loading && items.any { it.id == updated.id }) {
+      location.scroll = scroll.scrollY
+      items = items.apply(location.section, location.filter)
+      renderGrid()
+      if (items.isEmpty()) showGridStatus(location, false) else empty.visibility = View.GONE
+    }
+  }
+
+  /** Leaves details by the viewer's choice; reloads the view if a change was saved there. */
+  private fun closeDetails() {
+    if (mutationBusy) return
+    hideDetails()
+    if (stale && !closed) {
+      location.scroll = scroll.scrollY
+      load()
+    }
+  }
+
+  private fun hideDetails() {
+    if (mutationBusy) return
+    selected = null
+    detailVersion++
+    detail?.let { clearImages(it); body.removeView(it) }
+    detail = null
+  }
+
+  /**
+   * Picks the art for a tile: on posters, an episode shows its series poster; on wide tiles, its
+   * own still. Either falls back to the other.
+   */
+  private fun artSource(title: Title, wide: Boolean): Pair<String, String>? {
+    val own = title.imageTag?.let { title.id to it }
+    val parent = if (title.posterId != null && title.posterTag != null) title.posterId to title.posterTag else null
+    return if (!wide && title.type.equals("Episode", true)) parent ?: own else own ?: parent
+  }
+
+  private fun loadPoster(target: ImageView, placeholder: View, title: Title, wide: Boolean) {
+    val (id, tag) = artSource(title, wide) ?: return
+    val key = "$id:$tag"
+    fun show(bitmap: Bitmap) {
+      // Keep the frame's shape: crop art of the same orientation, letterbox the rest.
+      val landscape = bitmap.width > bitmap.height
+      target.scaleType = if (landscape == wide) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
+      target.setImageBitmap(bitmap)
+      placeholder.visibility = View.INVISIBLE
+    }
+    images.get(key)?.let { show(it); return }
+    val ticket = imageGeneration
+    posters.execute {
+      try {
+        if (closed || ticket != imageGeneration) return@execute
+        val bitmap = images.get(key) ?: run {
+          val bytes = client.image(account, id, tag) ?: return@execute
+          if (closed || ticket != imageGeneration) return@execute
+          val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+          BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+          var sample = 1
+          while (bounds.outWidth / sample > 768 || bounds.outHeight / sample > 768) sample *= 2
+          BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+          }) ?: return@execute
+        }
+        if (closed || ticket != imageGeneration) return@execute
+        synchronized(images) {
+          if (!closed && ticket == imageGeneration) images.put(key, bitmap)
+        }
+        post { if (ticket == imageGeneration) show(bitmap) }
+      } catch (error: Exception) {
+        if (error.message?.contains("Session expired", true) == true) post { sessionExpired(error) }
+      }
+    }
+  }
+
+  private fun sessionExpired(error: Exception): Boolean {
+    if (error.message?.contains("Session expired", true) != true) return false
+    if (!recovering) {
+      recovering = true
+      generation++
+      imageGeneration++
+      onExpired()
+    }
+    return true
+  }
+
+  private fun post(action: () -> Unit) {
+    if (!closed) main.post { if (!closed) action() }
+  }
+
+  private fun clearImages(view: View) {
+    if (view is ImageView) view.setImageDrawable(null)
+    if (view is ViewGroup) for (i in 0 until view.childCount) clearImages(view.getChildAt(i))
+  }
+
+  private fun hideKeyboard() {
+    (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+        ?.hideSoftInputFromWindow(search.windowToken, 0)
+    search.clearFocus()
+  }
+
+  private fun dp(value: Int): Int = if (value < 0) value else
+    (value * context.resources.displayMetrics.density + .5f).toInt()
+  private fun linear(width: Int, height: Int) = LinearLayout.LayoutParams(dp(width), dp(height))
+  private fun row() = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+  private fun column() = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+  private fun space(height: Int) = View(context).apply { layoutParams = linear(1, height) }
+  private fun label(value: String, size: Int, color: Int, bold: Boolean = false) = TextView(context).apply {
+    text = value
+    textSize = size.toFloat()
+    setTextColor(color)
+    includeFontPadding = false
+    if (bold) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+  }
+  private fun button(value: String, primary: Boolean = false, action: () -> Unit) = Button(context).apply {
+    text = value
+    textSize = 16f
+    isAllCaps = false
+    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    setTextColor(if (primary) midnight else ink)
+    background = interactive(if (primary) aqua else raised)
+    minWidth = 0
+    minimumWidth = 0
+    minHeight = 0
+    minimumHeight = 0
+    setPadding(dp(10), 0, dp(10), 0)
+    maxLines = 1
+    ellipsize = TextUtils.TruncateAt.END
+    stateListAnimator = null
+    setOnClickListener { if (!closed) action() }
+  }
+  private fun shape(color: Int, radius: Int, stroke: Int? = null) = GradientDrawable().apply {
+    setColor(color)
+    cornerRadius = dp(radius).toFloat()
+    if (stroke != null) setStroke(dp(1), stroke)
+  }
+  private fun interactive(color: Int) = StateListDrawable().apply {
+    addState(intArrayOf(-android.R.attr.state_enabled), shape(Color.rgb(30, 41, 53), 12))
+    addState(intArrayOf(android.R.attr.state_pressed), shape(
+        if (color == aqua) Color.rgb(151, 247, 229) else Color.rgb(55, 115, 119), 12, aqua))
+    addState(intArrayOf(android.R.attr.state_focused), shape(color, 12, aqua))
+    addState(intArrayOf(android.R.attr.state_hovered), shape(color, 12, aqua))
+    addState(intArrayOf(), shape(color, 12))
+  }
+  private fun duration(ms: Long): String {
+    if (ms <= 0) return ""
+    val minutes = ms / 60_000
+    return if (minutes >= 60) "${minutes / 60}h ${minutes % 60}m" else "${minutes.coerceAtLeast(1)}m"
+  }
+  private fun position(ms: Long): String {
+    val seconds = ms.coerceAtLeast(0) / 1_000
+    return if (seconds >= 3_600) "%d:%02d:%02d".format(seconds / 3_600, seconds / 60 % 60, seconds % 60)
+      else "%d:%02d".format(seconds / 60, seconds % 60)
+  }
+
+  private companion object {
+    const val PAGE_SIZE = 24
+    const val SHELF_SIZE = 12
+    const val SHELF_WIDTH = 172
+    const val SHELF_ART = 246
+    const val SHELF_LOADING = 0
+    const val SHELF_READY = 1
+    const val SHELF_FAILED = 2
+    val SECTIONS = listOf(
+        "home" to "Home",
+        "resume" to "Continue watching",
+        "next" to "Up next",
+        "latest" to "Recently added",
+        "movies" to "Movies",
+        "series" to "Series",
+        "collections" to "Collections",
+        "playlists" to "Playlists",
+        "favorites" to "Favorites",
+        "search" to "Search library",
+    )
+    val CONTAINERS = listOf("Series", "Season", "BoxSet", "Folder", "CollectionFolder", "Playlist")
+  }
+}
