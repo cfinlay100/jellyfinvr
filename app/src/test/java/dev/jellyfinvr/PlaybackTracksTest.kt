@@ -1,0 +1,177 @@
+package dev.jellyfinvr
+
+import android.app.Activity
+import android.graphics.SurfaceTexture
+import android.net.Uri
+import android.os.Looper
+import android.view.Surface
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.TextView
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/** The controller's track chooser against scripted engines. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w1200dp-h720dp-mdpi")
+class PlaybackTracksTest {
+    private class FakeEngine(val mpv: Boolean) : Engine {
+        override var onAspect: (Float) -> Unit = {}
+        override var onTime: (Long, Long, Boolean) -> Unit = { _, _, _ -> }
+        override var onEnded: () -> Unit = {}
+        override var onFailed: (PlaybackFailure) -> Unit = {}
+        override var onTracks: (TrackList) -> Unit = {}
+        override val canDelaySubtitles get() = mpv
+        val selections = mutableListOf<Pair<TrackKind, String?>>()
+        val delays = mutableListOf<Long>()
+        var closed = false
+        override fun play(uri: Uri, surface: Surface) = Unit
+        override fun playFrom(uri: Uri, surface: Surface, startMs: Long, reporter: ProgressReporter?) = Unit
+        override fun toggle() = Unit
+        override fun seekBy(seconds: Int) = Unit
+        override fun seekTo(positionMs: Long) = Unit
+        override fun setSpeed(speed: Float) = Unit
+        override fun selectTrack(kind: TrackKind, id: String?) { selections += kind to id }
+        override fun setSubtitleDelay(delayMs: Long) { delays += delayMs }
+        override fun pause() = Unit
+        override fun close() { closed = true }
+    }
+
+    private val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+    private val controller = PlaybackController(activity)
+    private val engines = mutableListOf<FakeEngine>()
+    private val texture = SurfaceTexture(0)
+    private lateinit var panel: View
+
+    @Before fun setUp() {
+        controller.createEngine = { useMpv, _, _, _ -> FakeEngine(useMpv).also { engines += it } }
+        panel = controller.controls()
+        activity.setContentView(panel)
+        controller.surface(Surface(texture))
+        idle()
+    }
+
+    @After fun tearDown() {
+        controller.close()
+        idle()
+        texture.release()
+    }
+
+    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    private fun views(root: View = panel): List<View> =
+        if (root is ViewGroup) (0 until root.childCount).flatMap { views(root.getChildAt(it)) } + root else listOf(root)
+
+    private fun buttons() = views().filterIsInstance<Button>().filter { it.isShown }
+    private fun tap(label: String) {
+        buttons().single { it.text.toString() == label || it.text.toString().startsWith("$label\n") }.performClick()
+        idle()
+    }
+    private fun shown() = views().filter { it.isShown }.filterIsInstance<TextView>().map { it.text.toString() }
+
+    private fun audio(id: String, language: String, codec: String, channels: Int, selected: Boolean = false) =
+        MediaTrack(TrackKind.AUDIO, id, language, null, codec, channels, selected = selected)
+
+    private fun sub(id: String, language: String, codec: String, selected: Boolean = false) =
+        MediaTrack(TrackKind.SUBTITLE, id, language, null, codec, selected = selected)
+
+    private val mpvTracks = TrackList(
+        audio = listOf(audio("1", "eng", "ac3", 6, selected = true), audio("2", "jpn", "aac", 2)),
+        subtitles = listOf(sub("1", "eng", "subrip", selected = true), sub("2", "jpn", "ass")),
+    )
+
+    @Test fun chooserListsTracksAndSwitchesInPlace() {
+        tap("Audio")
+        assertTrue("Start playback to choose an audio track." in shown())
+
+        controller.lab(demo = false)
+        tap("mpv")
+        val engine = engines.single()
+        assertTrue("Reading tracks…" in shown())
+
+        engine.onTracks(mpvTracks)
+        assertEquals("✓ English\nAC3 · 5.1", buttons().single { it.text.startsWith("✓") }.text.toString())
+        tap("Japanese")
+        assertEquals(listOf(TrackKind.AUDIO to "2"), engine.selections)
+        // Shown as current immediately, without a restart.
+        assertEquals("✓ Japanese\nAAC · Stereo", buttons().single { it.text.startsWith("✓") }.text.toString())
+        assertEquals(false, engine.closed)
+        assertEquals(1, engines.size)
+
+        tap("Subtitles")
+        tap("Off")
+        assertEquals(TrackKind.SUBTITLE to null, engine.selections.last())
+        tap("+0.5 s")
+        tap("−0.1 s")
+        assertEquals(listOf(500L, 400L), engine.delays)
+        assertTrue(buttons().any { it.text.toString() == "Delay +0.4 s" })
+
+        tap("Done")
+        assertTrue(buttons().none { it.text.startsWith("Off") })
+    }
+
+    @Test fun choicesAndDelaySurviveSwitchingEngines() {
+        controller.lab(demo = false)
+        tap("mpv")
+        val mpv = engines.single()
+        mpv.onTracks(mpvTracks)
+        tap("Audio")
+        tap("Japanese")
+        tap("Subtitles")
+        tap("Off")
+        tap("+0.1 s")
+
+        tap("Media3")
+        val media3 = engines.last()
+        assertTrue(mpv.closed)
+        // Late reports from the closed engine are ignored.
+        mpv.onTracks(mpvTracks)
+        assertTrue("Reading tracks…" in shown())
+        // Media3 can't shift subtitles, so the delay isn't sent and the chooser says why.
+        assertEquals(emptyList<Long>(), media3.delays)
+        media3.onTracks(TrackList(
+            audio = listOf(audio("0:0:1", "en", "audio/ac3", 6, selected = true), audio("1:0:2", "ja", "audio/mp4a-latm", 2)),
+            subtitles = listOf(sub("2:0:3", "en", "application/x-subrip", selected = true)),
+        ))
+        assertEquals(listOf(TrackKind.AUDIO to "1:0:2", TrackKind.SUBTITLE to null), media3.selections)
+        assertTrue("Subtitle delay needs mpv" in shown())
+        assertTrue(buttons().any { it.text.toString() == "✓ Off\nNo subtitles" })
+
+        // Back on mpv, the delay is applied to the new player as soon as it loads.
+        tap("mpv")
+        assertEquals(listOf(100L), engines.last().delays)
+    }
+
+    @Test fun anotherClipStartsWithItsOwnChoices() {
+        controller.lab(demo = false)
+        tap("mpv")
+        engines.last().onTracks(mpvTracks)
+        tap("Audio")
+        tap("Japanese")
+        tap("Subtitles")
+        tap("+0.1 s")
+
+        // Replaying the same clip keeps the choices...
+        controller.lab(demo = true)
+        engines.last().onTracks(mpvTracks)
+        assertEquals(listOf(TrackKind.AUDIO to "2"), engines.last().selections)
+        // ...another clip doesn't.
+        java.io.File(activity.filesDir, "reference.mkv").writeBytes(ByteArray(16))
+        tap("Demo")
+        tap("mpv")
+        val fresh = engines.last()
+        assertEquals(3, engines.size)
+        fresh.onTracks(mpvTracks)
+        assertEquals(emptyList<Pair<TrackKind, String?>>(), fresh.selections)
+        assertEquals(emptyList<Long>(), fresh.delays)
+    }
+}

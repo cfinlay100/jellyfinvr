@@ -25,8 +25,20 @@ interface Engine {
     fun seekTo(positionMs: Long)
     /** Playback rate, clamped to [MIN_SPEED]..[MAX_SPEED]; pitch is preserved. */
     fun setSpeed(speed: Float)
-    fun cycleAudio()
-    fun cycleSubtitle()
+    /**
+     * Main thread, when the loaded source's audio and subtitle tracks, or which are selected,
+     * change. Nothing is published before the source has loaded.
+     */
+    var onTracks: (TrackList) -> Unit
+    /** Whether [setSubtitleDelay] does anything for this engine. */
+    val canDelaySubtitles: Boolean
+    /**
+     * Switch to the track with [id] from the latest [onTracks] list without restarting playback.
+     * A null subtitle [id] turns subtitles off; audio can't be turned off. Unknown ids are ignored.
+     */
+    fun selectTrack(kind: TrackKind, id: String?)
+    /** Show subtitles [delayMs] later (negative: earlier). Carries over to the next source loaded. */
+    fun setSubtitleDelay(delayMs: Long)
     fun pause()
     fun close()
 

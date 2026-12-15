@@ -22,6 +22,9 @@ class MpvEngine(
     @Volatile override var onTime: (Long, Long, Boolean) -> Unit = { _, _, _ -> }
     @Volatile override var onEnded: () -> Unit = {}
     @Volatile override var onFailed: (PlaybackFailure) -> Unit = {}
+    @Volatile override var onTracks: (TrackList) -> Unit = {}
+    /** libmpv applies `sub-delay` inside its own renderer, so PGS and ASS stay native. */
+    override val canDelaySubtitles = true
     private val context = activity.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val thread = HandlerThread("mpv-playback").apply { start() }
@@ -39,6 +42,8 @@ class MpvEngine(
     private var loaded = false
     private var seeking = false
     private var lastAspect: Float? = null
+    /** Worker thread: the list last sent to [onTracks] for this load, to skip repeats. */
+    private var lastTracks: TrackList? = null
     @Volatile private var loadGeneration = 0L
 
     private val observer = object : MPV.EventObserver {
@@ -54,6 +59,7 @@ class MpvEngine(
                             playbackState = "Playing"
                             beginReport()
                             player?.let { collectMetrics(it) }
+                            player?.let { publishTracks(it) }
                         }
                         MPV.mpvEvent.MPV_EVENT_PLAYBACK_RESTART -> {
                             seeking = false
@@ -124,6 +130,8 @@ class MpvEngine(
             if (closed.get()) return
             runCatching { tickReport() }
             runCatching { player?.let { collectMetrics(it) } }
+            // Also catches selections libmpv makes itself, e.g. once a stream's tracks appear.
+            runCatching { player?.let { publishTracks(it) } }
             runCatching { player?.let { publishStats(it) } }
                 .onFailure { publish("libmpv statistics unavailable: ${it.javaClass.simpleName}") }
             worker.postDelayed(this, 1000)
@@ -157,6 +165,7 @@ class MpvEngine(
         loaded = false
         seeking = false
         lastAspect = null
+        lastTracks = null
         loadGeneration++
         require(surface.isValid) { "Playback surface is no longer valid" }
         val source = localSource(uri)
@@ -227,9 +236,28 @@ class MpvEngine(
         player?.setPropertyDouble("speed", speed.coerceIn(Engine.MIN_SPEED, Engine.MAX_SPEED).toDouble())
     }
 
-    override fun cycleAudio() = enqueue { cycleTrack("audio", "aid", allowOff = false) }
+    override fun selectTrack(kind: TrackKind, id: String?) = enqueue {
+        val mpv = player
+        if (mpv != null && loaded && (id != null || kind == TrackKind.SUBTITLE)) {
+            // Track ids are only valid for the current file; never pass anything else to mpv.
+            val known = id == null || runCatching {
+                mpvTracks(mpvEntries(mpv.getPropertyNode("track-list"))).of(kind).any { it.id == id }
+            }.getOrDefault(false)
+            if (known) {
+                runCatching { mpv.setPropertyString(if (kind == TrackKind.AUDIO) "aid" else "sid", id ?: "no") }
+                    .onFailure { publish("libmpv: couldn't switch ${if (kind == TrackKind.AUDIO) "audio" else "subtitles"}") }
+            }
+            // Always republish, so a refused switch doesn't leave the chooser showing it.
+            runCatching { publishTracks(mpv, force = true) }
+            runCatching { publishStats(mpv) }
+        }
+    }
 
-    override fun cycleSubtitle() = enqueue { cycleTrack("sub", "sid", allowOff = true) }
+    override fun setSubtitleDelay(delayMs: Long) = enqueue {
+        // An option-backed property: it also applies to files loaded later by this player.
+        runCatching { player?.setPropertyDouble("sub-delay", delayMs / 1000.0) }
+            .onFailure { publish("libmpv: subtitle delay unavailable") }
+    }
 
     override fun pause() = enqueue {
         player?.let {
@@ -408,25 +436,13 @@ class MpvEngine(
         return mpv
     }
 
-    private fun cycleTrack(type: String, property: String, allowOff: Boolean) {
-        val mpv = player ?: return
-        val ids = mpv.getPropertyNode("track-list")?.asArray().orEmpty()
-            .filter { it["type"]?.asString() == type }
-            .mapNotNull { it["id"]?.asInt() }
-        if (ids.isEmpty()) {
-            publish("libmpv: no $type tracks")
-            return
-        }
-        val current = mpv.getPropertyString(property)?.toLongOrNull()
-        val index = ids.indexOf(current)
-        val next = when {
-            index < 0 -> ids.first()
-            index < ids.lastIndex -> ids[index + 1]
-            allowOff -> null
-            else -> ids.first()
-        }
-        mpv.setPropertyString(property, next?.toString() ?: "no")
-        publishStats(mpv)
+    /** Worker thread. Sends the track list when it changed, or always when [force]d. */
+    private fun publishTracks(mpv: MPV, force: Boolean = false) {
+        if (!loaded) return
+        val list = mpvTracks(mpvEntries(mpv.getPropertyNode("track-list")))
+        if (!force && list == lastTracks) return
+        lastTracks = list
+        notify { onTracks(list) }
     }
 
     private fun publishStats(mpv: MPV) {
@@ -486,6 +502,44 @@ class MpvEngine(
             }
         }
     }
+}
+
+/** libmpv's `track-list` as plain values: strings, longs, booleans and doubles. */
+internal fun mpvEntries(node: MPVNode?): List<Map<String, Any?>> =
+    node?.asArray().orEmpty().mapNotNull { entry ->
+        entry.asMap()?.mapValues { (_, value) -> value.asString() ?: value.asInt() ?: value.asBoolean() ?: value.asDouble() }
+    }
+
+/** Audio and subtitle entries of libmpv's `track-list`; ids are mpv's per-type track numbers. */
+internal fun mpvTracks(entries: List<Map<String, Any?>>): TrackList {
+    fun Map<String, Any?>.text(key: String) = (this[key] as? String)?.takeIf { it.isNotBlank() }
+    fun Map<String, Any?>.flag(key: String) = this[key] as? Boolean == true
+    fun Map<String, Any?>.number(key: String) = (this[key] as? Number)?.toLong()
+    val tracks = entries.mapNotNull { entry ->
+        val kind = when (entry.text("type")) {
+            "audio" -> TrackKind.AUDIO
+            "sub" -> TrackKind.SUBTITLE
+            else -> return@mapNotNull null
+        }
+        val id = entry.number("id")?.takeIf { it > 0 } ?: return@mapNotNull null
+        val codec = entry.text("codec")
+        // FFmpeg calls every DTS flavour "dts"; the profile says which (e.g. "DTS-HD MA").
+        val profile = entry.text("codec-profile")?.takeIf { (codec == "dts" || codec == "dca") && it.startsWith("DTS") }
+        MediaTrack(
+            kind = kind,
+            id = id.toString(),
+            language = entry.text("lang"),
+            title = entry.text("title"),
+            codec = profile ?: codec,
+            channels = entry.number("demux-channel-count")?.toInt()?.takeIf { kind == TrackKind.AUDIO && it > 0 },
+            isDefault = entry.flag("default"),
+            isForced = entry.flag("forced"),
+            hearingImpaired = entry.flag("hearing-impaired"),
+            external = entry.flag("external"),
+            selected = entry.flag("selected"),
+        )
+    }
+    return TrackList(tracks.filter { it.kind == TrackKind.AUDIO }, tracks.filter { it.kind == TrackKind.SUBTITLE })
 }
 
 /** Classifies libmpv's `file_error` text; unknown errors are treated as a source problem. */

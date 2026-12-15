@@ -78,7 +78,9 @@ class QuestActivity : AppSystemActivity() {
   private var pendingSubtitle = emptyList<Cue>()
 
   // The surroundings the viewer chose for watching; the browser always shows passthrough.
-  private var passthrough = true
+  private var surroundings = Surroundings.PASSTHROUGH
+  private var environment = SurroundingsPlan(passthrough = true, cinema = false)
+  private val cinema = CinemaStage.spatial()
   private var sceneReady = false
   private var displayLayout = ScreenLayout()
   private var controlsCollapsed = false
@@ -86,6 +88,7 @@ class QuestActivity : AppSystemActivity() {
   private var sizeLabel: TextView? = null
   private var passthroughButton: Button? = null
   private var voidButton: Button? = null
+  private var cinemaButton: Button? = null
   private var saveButton: Button? = null
   private var resetSlotsButton: Button? = null
   private var slotButtons = emptyMap<PresetSlot, Button>()
@@ -113,7 +116,8 @@ class QuestActivity : AppSystemActivity() {
         elevation = prefs.getFloat("elevation", 0f),
         subtitleOffset = prefs.getFloat("subtitleOffset", ScreenLayout.DEFAULT_SUBTITLE_OFFSET),
     ).clamped()
-    passthrough = prefs.getBoolean("passthrough", true)
+    surroundings = Surroundings.restore(
+        prefs.getString(Surroundings.PREF, null), prefs.getBoolean(Surroundings.LEGACY_PREF, true))
   }
 
   override fun onSceneReady() {
@@ -198,6 +202,7 @@ class QuestActivity : AppSystemActivity() {
 
   override fun onSpatialShutdown() {
     ui.removeCallbacks(disarmSave)
+    cinema.hide()
     home?.close()
     playback.surface(null)
     playback.close()
@@ -310,8 +315,9 @@ class QuestActivity : AppSystemActivity() {
     )
     home = browser
     root.line {
-      passthroughButton = tap("Passthrough") { setPassthrough(true) }
-      voidButton = tap("Void") { setPassthrough(false) }
+      passthroughButton = tap(Surroundings.PASSTHROUGH.label) { choose(Surroundings.PASSTHROUGH) }
+      voidButton = tap(Surroundings.VOID.label) { choose(Surroundings.VOID) }
+      cinemaButton = tap(Surroundings.CINEMA.label) { choose(Surroundings.CINEMA) }
       tap("Hide controls") { setCollapsed(true) }
       tap("Back") {
         playback.back()
@@ -422,19 +428,33 @@ class QuestActivity : AppSystemActivity() {
         Scale(Vector3(settings.widthScale, settings.heightScale, 1f)),
     ))
     placeSubtitles()
+    // The room grows to clear the picture; a failed refit drops to the void.
+    if (cinema.shown && !cinema.show(settings)) applyEnvironment()
   }
 
-  /** Instant switch: only the compositor's passthrough layer changes, playback is untouched. */
-  private fun setPassthrough(enabled: Boolean) {
-    passthrough = enabled
-    prefs.edit().putBoolean("passthrough", enabled).apply()
+  /** Instant switch: only the passthrough layer and the cinema's own entities change, playback is untouched. */
+  private fun choose(choice: Surroundings) {
+    surroundings = choice
+    prefs.edit()
+        .putString(Surroundings.PREF, choice.key)
+        .putBoolean(Surroundings.LEGACY_PREF, choice == Surroundings.PASSTHROUGH)
+        .apply()
+    // Picking the cinema again is a fresh attempt after an earlier failure.
+    if (choice == Surroundings.CINEMA) cinema.retry()
     applyEnvironment()
   }
 
   private fun applyEnvironment() {
     // Browsing always shows the room so the library can be used safely; watching uses the choice.
-    scene.enablePassthrough(!watching || passthrough)
-    updateLabels()
+    var plan = SurroundingsPlan.of(watching, surroundings, cinemaAvailable = !cinema.failed)
+    if (plan.cinema && !cinema.show(displayLayout)) {
+      plan = SurroundingsPlan.of(watching, surroundings, cinemaAvailable = false)
+    }
+    if (!plan.cinema) cinema.hide()
+    scene.enablePassthrough(plan.passthrough)
+    environment = plan
+    val fellBack = watching && surroundings == Surroundings.CINEMA && !plan.cinema
+    updateLabels(if (fellBack) "Cinema unavailable, showing Void" else null)
   }
 
   private fun moveSubtitles(delta: Float) {
@@ -467,9 +487,10 @@ class QuestActivity : AppSystemActivity() {
     runOnUiThread {
       val active = ColorStateList.valueOf(ACTIVE_TINT)
       val idle = ColorStateList.valueOf(BUTTON_TINT)
-      val room = !watching || passthrough
-      passthroughButton?.backgroundTintList = if (room) active else idle
-      voidButton?.backgroundTintList = if (room) idle else active
+      val current = environment.shown
+      passthroughButton?.backgroundTintList = if (current == Surroundings.PASSTHROUGH) active else idle
+      voidButton?.backgroundTintList = if (current == Surroundings.VOID) active else idle
+      cinemaButton?.backgroundTintList = if (current == Surroundings.CINEMA) active else idle
       sizeLabel?.text = note ?: "%.0f%%  ·  %.2f m away  ·  tilt %.0f°  ·  subtitles %.2f m".format(
           displayLayout.size * 100, displayLayout.distance, displayLayout.elevation, displayLayout.subtitleDistance)
     }

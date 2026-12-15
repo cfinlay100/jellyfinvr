@@ -2,12 +2,12 @@
 
 # JellyfinVR
 
-Standalone Quest 3 client for Jellyfin. This test build includes a floating library, passthrough and a dark viewing environment. See the [roadmap](https://github.com/cfinlay100/jellyfinvr/issues/22) for feature status.
+Standalone Quest 3 client for Jellyfin. This test build includes a floating library, passthrough, a dark void and a private cinema. See the [roadmap](https://github.com/cfinlay100/jellyfinvr/issues/22) for feature status.
 
 ## First headset test
 
 1. Install the debug APK with the command below and launch JellyfinVR from Unknown Sources.
-2. Select **Play 30-second test clip**. No account is needed. Check the colour bars, the white square and the short tone, switch the audio track, toggle subtitles and compare both players. This is a 1080p SDR test.
+2. Select **Play 30-second test clip**. No account is needed. Check the colour bars, the white square and the short tone, switch the audio track, toggle subtitles and compare both players. Switch between Passthrough, Void and Cinema during playback. Check that the picture stays visible and the audio continues. This is a 1080p SDR test.
 3. Press **Back**, enter the final HTTPS address of your Jellyfin server, then select **Quick Connect**. Enter the displayed code on a signed-in Jellyfin device. Password sign-in is also available. For USB testing against a local server, use `adb reverse tcp:8096 tcp:8096` and `http://127.0.0.1:8096`.
 4. Open a movie or episode, seek beyond the server's resume threshold, and return to the library. Check the resume position on a second client. Library playback updates watch history. Use a test profile if you want to keep your normal history unchanged.
 5. The account menu lets you add profiles, switch accounts or sign out. The app encrypts saved profiles using Android Keystore. Anyone with access to the unlocked headset can select a saved profile.
@@ -17,7 +17,8 @@ Standalone Quest 3 client for Jellyfin. This test build includes a floating libr
 - **Home** shows Continue watching, Next up and Recently added. Browse movies, series, collections or video playlists, or search by title.
 - **Media3** and **mpv** play the original file by default. If playback fails, try the other player. For a library title, **Compatibility** requests HLS with H.264 SDR and stereo AAC up to 1080p. Jellyfin may copy compatible streams. Conversion can be slow, uses the server’s tone mapping, selects default audio and does not request subtitles. Toggle it off to return to the original.
 - Drag the timeline to seek. Slower and Faster adjust playback between 0.25× and 3×. Tap the speed to return to 1×.
-- Choose **Passthrough** or **Void**. Adjust size, distance and tilt, then choose **Save…** and a preset slot. Tap Couch, Desk or Bed to recall a position. **Hide controls** leaves a restore button under the picture. The browser always opens in passthrough.
+- Open **Audio** or **Subtitles** to choose a track by language and format. A check mark shows the current selection. Choose **Off** to hide subtitles. In mpv, adjust subtitle delay in 0.1 or 0.5 second steps and tap the value to reset it. When switching players on the same title, the app tries to match your selection.
+- Choose **Passthrough**, **Void** or **Cinema**. If the cinema room fails to load, the app falls back to Void. Adjust size, distance and tilt, then choose **Save…** and a preset slot. Tap Couch, Desk or Bed to recall a position. **Hide controls** leaves a restore button under the picture. The browser always opens in passthrough.
 
 ## Build and install
 
@@ -45,7 +46,7 @@ For the server command, use the two Jellyfin item IDs from the web detail pages.
 
 1. Open the playback lab. The top buttons cycle clip and source, including the built-in demo. Changing either stops playback. Start each player separately from the beginning.
 2. Verify the original stream in the Jellyfin dashboard. Both engines use a temporary loopback URL for the selected file. Only the relay sends the token to the server. It requests static video and refuses redirects. The playback lab requests original files only.
-3. Check pause, seeking, audio and subtitle cycling. Compare SDR reference scenes with HDR output in passthrough and void. Media3 requests codec SDR conversion for HDR10/HLG and displays supported cues on a separate depth-adjustable layer. Its audio and subtitle support depends on the device and extractor. libmpv requests GPU tone mapping and stereo output, with native subtitles at screen depth. Its depth buttons have no effect. A configured option does not prove correct output.
+3. Check pause, seeking, audio and subtitle selection. Compare SDR reference scenes with HDR output in passthrough, void and cinema. Media3 requests codec SDR conversion for HDR10/HLG and displays supported cues on a separate depth-adjustable layer. Its audio and subtitle support depends on the device and extractor. libmpv requests GPU tone mapping and stereo output, with native subtitles at screen depth. Its depth buttons have no effect. A configured option does not prove correct output.
 4. Run an uninterrupted 30-minute test separately for each viable player and source. Record the headset OS, refresh rate, brightness, Wi-Fi throughput, clip details, playback settings, decoder, channel layout, output mix, PGS sync, ASS styling and availability of multichannel PCM. Check battery and thermal state before and after with `adb shell dumpsys battery` and `adb shell dumpsys thermalservice`. Monitor thermal status throughout. Compare the player counters with a timed flash-and-click reference for A/V alignment. Record measurement methods and leave unavailable metrics unknown.
 
 | Target | Pass condition |

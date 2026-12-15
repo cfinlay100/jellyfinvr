@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Surface
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -50,6 +51,9 @@ class Media3Engine(
     override var onTime: (Long, Long, Boolean) -> Unit = { _, _, _ -> }
     override var onEnded: () -> Unit = {}
     override var onFailed: (PlaybackFailure) -> Unit = {}
+    override var onTracks: (TrackList) -> Unit = {}
+    /** Media3 hands cues over as they become current, so there is no lookahead to shift them earlier. */
+    override val canDelaySubtitles = false
     private val appContext = context.applicationContext
     private val player = ExoPlayer.Builder(context, SdrRenderers(context)).build()
     private val handler = Handler(Looper.getMainLooper())
@@ -123,6 +127,8 @@ class Media3Engine(
         // Without a usable video decoder Media3 quietly plays audio only; say so instead.
         val video = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
         if (video.isNotEmpty() && video.none { it.isSupported(true) }) fail(PlaybackFailure.DECODER)
+        // An empty list means nothing has loaded yet (or the source went away), not "no tracks".
+        if (!closed && !tracks.isEmpty) onTracks(media3Tracks(tracks))
     }
 
     override fun onVideoDecoderInitialized(
@@ -266,20 +272,28 @@ class Media3Engine(
         handler.postDelayed(reportTask, 1000)
     }
 
-    private fun cycle(type: Int) {
-        val choices = player.currentTracks.groups.filter { it.type == type }.flatMap { group ->
-            (0 until group.length).filter { group.isTrackSupported(it) }.map { group to it }
+    override fun selectTrack(kind: TrackKind, id: String?) {
+        if (closed) return
+        val type = if (kind == TrackKind.AUDIO) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
+        val builder = player.trackSelectionParameters.buildUpon()
+        if (id == null) {
+            if (kind == TrackKind.AUDIO) return
+            builder.clearOverridesOfType(type).setTrackTypeDisabled(type, true)
+        } else {
+            val (group, index) = findMedia3Track(player.currentTracks, type, id) ?: run {
+                // Tell the controls what is really playing rather than leave the tap showing.
+                handler.post { if (!closed && !player.currentTracks.isEmpty) onTracks(media3Tracks(player.currentTracks)) }
+                return
+            }
+            // Replaces any earlier override of this type; the player switches in place.
+            builder.setTrackTypeDisabled(type, false)
+                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
         }
-        val current = choices.indexOfFirst { (group, index) -> group.isTrackSelected(index) }
-        val next = choices.getOrNull(current + 1) ?: if (type == C.TRACK_TYPE_AUDIO) choices.firstOrNull() else null
-        val builder = player.trackSelectionParameters.buildUpon().clearOverridesOfType(type)
-        builder.setTrackTypeDisabled(type, next == null)
-        if (next != null) builder.setOverrideForType(TrackSelectionOverride(next.first.mediaTrackGroup, next.second))
         player.trackSelectionParameters = builder.build()
     }
 
-    override fun cycleAudio() = cycle(C.TRACK_TYPE_AUDIO)
-    override fun cycleSubtitle() = cycle(C.TRACK_TYPE_TEXT)
+    override fun setSubtitleDelay(delayMs: Long) = Unit
+
     override fun toggle() {
         if (player.playbackState == Player.STATE_ENDED) {
             metrics = PlaybackMetrics.create(appContext, PlaybackMetrics.Kind.MEDIA3, library)
@@ -322,6 +336,62 @@ class Media3Engine(
         player.removeAnalyticsListener(this)
         player.release()
     }
+}
+
+/** Ids are "group:track:formatId", so a stale id can't select a different track after a change. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun media3Tracks(tracks: Tracks): TrackList {
+    val audio = mutableListOf<MediaTrack>()
+    val subtitles = mutableListOf<MediaTrack>()
+    tracks.groups.forEachIndexed { groupIndex, group ->
+        val kind = when (group.type) {
+            C.TRACK_TYPE_AUDIO -> TrackKind.AUDIO
+            C.TRACK_TYPE_TEXT -> TrackKind.SUBTITLE
+            else -> return@forEachIndexed
+        }
+        for (index in 0 until group.length) {
+            val format = group.getTrackFormat(index)
+            val track = MediaTrack(
+                kind = kind,
+                id = "$groupIndex:$index:${format.id.orEmpty()}",
+                language = format.language,
+                title = format.label,
+                codec = media3Codec(format),
+                channels = format.channelCount.takeIf { kind == TrackKind.AUDIO && it != Format.NO_VALUE && it > 0 },
+                isDefault = format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
+                isForced = format.selectionFlags and C.SELECTION_FLAG_FORCED != 0,
+                hearingImpaired = format.roleFlags and C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND != 0,
+                supported = group.isTrackSupported(index),
+                selected = group.isTrackSelected(index),
+            )
+            if (kind == TrackKind.AUDIO) audio += track else subtitles += track
+        }
+    }
+    return TrackList(audio, subtitles)
+}
+
+/** Subtitles parsed during extraction are relabelled as cues; the original MIME type moves to codecs. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun media3Codec(format: Format): String? =
+    if (format.sampleMimeType == MimeTypes.APPLICATION_MEDIA3_CUES) format.codecs ?: format.sampleMimeType
+    else format.sampleMimeType ?: format.codecs
+
+/** The playable track an id from [media3Tracks] names, if it is still there. */
+internal fun findMedia3Track(tracks: Tracks, type: Int, id: String): Pair<Tracks.Group, Int>? {
+    val parts = id.split(':', limit = 3)
+    val groupIndex = parts.getOrNull(0)?.toIntOrNull() ?: return null
+    val index = parts.getOrNull(1)?.toIntOrNull() ?: return null
+    val formatId = parts.getOrNull(2) ?: return null
+    fun usable(group: Tracks.Group, i: Int) =
+        group.type == type && i in 0 until group.length && group.isTrackSupported(i) &&
+            group.getTrackFormat(i).id.orEmpty() == formatId
+    tracks.groups.getOrNull(groupIndex)?.let { if (usable(it, index)) return it to index }
+    // Groups can be renumbered when tracks change; a container track id still identifies it.
+    if (formatId.isEmpty()) return null
+    tracks.groups.forEach { group ->
+        for (i in 0 until group.length) if (usable(group, i)) return group to i
+    }
+    return null
 }
 
 /** Media3 error codes are grouped by range: 2xxx I/O, 3xxx parsing, 4xxx decoding, 5xxx audio output. */

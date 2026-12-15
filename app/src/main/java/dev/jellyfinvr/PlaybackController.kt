@@ -35,6 +35,12 @@ class PlaybackController(private val activity: Activity) {
             activity.runOnUiThread { if (built) refreshButtons() }
         }
 
+    /** Builds the player for each start; tests substitute a scripted engine. */
+    internal var createEngine: (useMpv: Boolean, status: (String) -> Unit, captions: (List<Cue>) -> Unit,
+                                released: () -> Unit) -> Engine = { useMpv, status, captions, released ->
+        if (useMpv) MpvEngine(activity, status, released) else Media3Engine(activity, status, captions)
+    }
+
     private var reporter: ProgressReporter? = null
     private var engine: Engine? = null
     private var stream: Closeable? = null
@@ -67,7 +73,21 @@ class PlaybackController(private val activity: Activity) {
     private lateinit var playButton: Button
     private lateinit var speedButton: Button
     private lateinit var timeline: Timeline
+    private lateinit var transport: LinearLayout
+    private lateinit var audioButton: Button
+    private lateinit var subtitleButton: Button
     private var remote = false
+    /** Tracks the current engine last reported; empty until it has loaded a source. */
+    private var tracks = TrackList()
+    private var tracksKnown = false
+    /** Whether the viewer's earlier choices were sent to the current engine yet. */
+    private var tracksRestored = false
+    /** Choices carry over restarts of the same source (another engine, surface or replay). */
+    private var audioPick: TrackPick? = null
+    private var subtitlePick: TrackPick? = null
+    private var subtitleDelayMs = 0L
+    private var trackSource: String? = null
+    private val chooser = TrackChooser(activity, ::pickTrack, ::shiftSubtitles, ::closeChooser)
     private val notice = TextView(activity).apply {
         textSize = 17f
         setTextColor(Color.rgb(255, 196, 92))
@@ -95,12 +115,11 @@ class PlaybackController(private val activity: Activity) {
             setOnClickListener { action() }
         }.also { addView(it, LinearLayout.LayoutParams(0, dp(56), weight).apply { setMargins(dp(2), 0, dp(2), 0) }) }
 
-    private fun LinearLayout.row(block: LinearLayout.() -> Unit) {
-        addView(LinearLayout(activity).apply {
+    private fun LinearLayout.row(block: LinearLayout.() -> Unit): LinearLayout =
+        LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
             block()
-        })
-    }
+        }.also { addView(it) }
 
     private val panel by lazy {
         ScrollView(activity).apply {
@@ -146,17 +165,18 @@ class PlaybackController(private val activity: Activity) {
                 }
                 timeline = Timeline(activity, ::scrub).apply { setPadding(dp(4), dp(6), dp(4), dp(6)) }
                 addView(timeline)
-                row {
+                transport = row {
                     button("−10 s") { skip(-10) }
                     playButton = button("Play", 1.2f) { togglePlay() }
                     button("+10 s") { skip(10) }
                     button("Slower") { changeSpeed(PlaybackUi.slower(speed)) }
                     speedButton = button("1×", 0.8f) { changeSpeed(1f) }
                     button("Faster") { changeSpeed(PlaybackUi.faster(speed)) }
-                    button("Audio") { engine?.cycleAudio() }
-                    button("Subtitles", 1.2f) { engine?.cycleSubtitle() }
+                    audioButton = button("Audio") { toggleChooser(TrackKind.AUDIO) }
+                    subtitleButton = button("Subtitles", 1.2f) { toggleChooser(TrackKind.SUBTITLE) }
                     button("Stop") { stop() }
                 }
+                addView(chooser)
                 addView(notice)
                 addView(status)
             })
@@ -200,6 +220,7 @@ class PlaybackController(private val activity: Activity) {
         selection = null
         compat = false
         showNotice(null)
+        if (built) closeChooser()
         if (built) refreshButtons()
     }
 
@@ -317,8 +338,7 @@ class PlaybackController(private val activity: Activity) {
         val name = engineName(useMpv)
         val update: (String) -> Unit = { if (current == generation) status.text = "$name · $it" }
         val captions: (List<Cue>) -> Unit = { if (current == generation) onSubtitle(it) }
-        val player = if (useMpv) MpvEngine(activity, update, ::released)
-            else Media3Engine(activity, update, captions)
+        val player = createEngine(useMpv, update, captions, ::released)
         engine = player
         onAspect(ScreenLayout.BASE_ASPECT)
         player.onAspect = { ratio ->
@@ -327,6 +347,16 @@ class PlaybackController(private val activity: Activity) {
         player.onTime = { position, duration, paused -> if (current == generation) showTime(position, duration, paused) }
         player.onEnded = { if (current == generation) finished() }
         player.onFailed = { reason -> if (current == generation) failed(reason, useMpv) }
+        player.onTracks = { list -> if (current == generation) tracksChanged(list) }
+        // Track choices and subtitle delay belong to one title (or lab clip) and its restarts.
+        val trackKey = item?.title?.id?.let { "title:$it" } ?: "lab:$clip:$remote"
+        if (trackKey != trackSource) {
+            trackSource = trackKey
+            audioPick = null
+            subtitlePick = null
+            subtitleDelayMs = 0
+        }
+        tracksRestored = false
         if (item == null) {
             val from = labStartMs
             labStartMs = 0
@@ -342,6 +372,8 @@ class PlaybackController(private val activity: Activity) {
         }
         // After load: mpv applies properties to the player that the load creates.
         player.setSpeed(speed)
+        if (subtitleDelayMs != 0L && player.canDelaySubtitles) player.setSubtitleDelay(subtitleDelayMs)
+        refreshChooser()
     }
 
     private fun engineName(useMpv: Boolean) =
@@ -414,6 +446,80 @@ class PlaybackController(private val activity: Activity) {
         compatButton.selected(compat)
         compatButton.text = if (compat) "Compatibility ✓" else "Compatibility"
         speedButton.text = PlaybackUi.speedLabel(speed)
+        val open = chooser.state?.kind
+        audioButton.selected(open == TrackKind.AUDIO)
+        subtitleButton.selected(open == TrackKind.SUBTITLE)
+    }
+
+    private fun tracksChanged(list: TrackList) {
+        tracks = list
+        tracksKnown = true
+        val active = engine
+        if (!tracksRestored && active != null && (list.audio.isNotEmpty() || list.subtitles.isNotEmpty())) {
+            tracksRestored = true
+            for ((kind, id) in TrackUi.restore(audioPick, subtitlePick, list)) {
+                tracks = TrackUi.withSelection(tracks, kind, id)
+                active.selectTrack(kind, id)
+            }
+        }
+        refreshChooser()
+    }
+
+    /** A chooser tap: switch the running engine in place and remember the choice for restarts. */
+    private fun pickTrack(kind: TrackKind, id: String?) {
+        val active = engine ?: return
+        if (id == null) {
+            if (kind == TrackKind.AUDIO) return
+            subtitlePick = TrackPick(null)
+        } else {
+            val track = tracks.of(kind).firstOrNull { it.id == id && it.supported } ?: return
+            if (kind == TrackKind.AUDIO) audioPick = TrackPick(track) else subtitlePick = TrackPick(track)
+        }
+        // Shown straight away; the engine's next report confirms or corrects it.
+        tracks = TrackUi.withSelection(tracks, kind, id)
+        active.selectTrack(kind, id)
+        refreshChooser()
+    }
+
+    private fun shiftSubtitles(deltaMs: Long) {
+        subtitleDelayMs = TrackUi.stepDelay(subtitleDelayMs, deltaMs)
+        engine?.takeIf { it.canDelaySubtitles }?.setSubtitleDelay(subtitleDelayMs)
+        refreshChooser()
+    }
+
+    private fun toggleChooser(kind: TrackKind) {
+        if (chooser.state?.kind == kind) {
+            closeChooser()
+            return
+        }
+        showChooser(kind)
+        // Keep the transport row (and its Audio/Subtitles buttons) in view above the list.
+        panel.post { panel.smoothScrollTo(0, transport.top) }
+    }
+
+    private fun closeChooser() {
+        chooser.hide()
+        status.visibility = View.VISIBLE
+        refreshButtons()
+        panel.post { panel.smoothScrollTo(0, 0) }
+    }
+
+    private fun refreshChooser() {
+        chooser.state?.let { showChooser(it.kind) }
+    }
+
+    private fun showChooser(kind: TrackKind) {
+        val active = engine
+        chooser.show(TrackChooser.State(
+            kind = kind,
+            playing = active != null,
+            known = tracksKnown,
+            tracks = tracks.of(kind),
+            delayMs = subtitleDelayMs.takeIf { active?.canDelaySubtitles == true },
+        ))
+        // Diagnostics give way to the list while it is open; the notice stays.
+        status.visibility = View.GONE
+        refreshButtons()
     }
 
     private fun released() {
@@ -434,6 +540,9 @@ class PlaybackController(private val activity: Activity) {
         reporter = null
         engine?.close()
         engine = null
+        tracks = TrackList()
+        tracksKnown = false
+        if (built) refreshChooser()
         releaseStream()
         onSubtitle(emptyList())
         if (built) playButton.text = "Play"
