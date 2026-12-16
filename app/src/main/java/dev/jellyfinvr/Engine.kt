@@ -4,7 +4,7 @@ import android.net.Uri
 import android.view.Surface
 
 /** Why a source stopped playing, so the controls can suggest the right next step. */
-enum class PlaybackFailure { DECODER, SOURCE, OTHER }
+enum class PlaybackFailure { DECODER, AUDIO, SOURCE, OTHER }
 
 interface Engine {
     fun attachSubtitles(files: List<SubtitleFile>) = Unit

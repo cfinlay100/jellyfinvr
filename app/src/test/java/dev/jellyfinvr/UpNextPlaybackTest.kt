@@ -275,6 +275,23 @@ class UpNextPlaybackTest {
         assertFalse(PlaybackDefaults(activity).autoFallback)
     }
 
+    @Test fun unsupportedSoundtrackTriesAudioConversionOnlyOnce() {
+        val modes = mutableListOf<ServerPath>()
+        controller.copyStream = { _, _, mode ->
+            modes.add(mode)
+            java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8"
+        }
+        controller.compatibility = { _, _, _ -> error("unexpected video conversion") }
+        open(first)
+        engines.single().onFailed(PlaybackFailure.AUDIO)
+        settle { engines.size == 2 }
+        assertEquals(listOf(ServerPath.AUDIO_ONLY), modes)
+        assertTrue(controller.strictHardware())
+        engines.last().onFailed(PlaybackFailure.AUDIO)
+        idle()
+        assertEquals(2, engines.size)
+    }
+
     @Test fun aFailedOriginalFallsBackToCompatibilityOnce() {
         val opened = mutableListOf<String>()
         controller.compatibility = { _, id, _ ->

@@ -45,6 +45,8 @@ Standalone Quest 3 client for Jellyfin. This test build includes a floating libr
 
 ## Playback checks
 
+See [physical Quest 3 playback results](docs/quest-playback.md) for tested formats and limitations. With Auto fallback enabled, Media3 tries Convert audio once when none of the available soundtracks can be decoded.
+
 Under **More → Playback**, choose a path for a film or episode.
 
 | Choice | Intended behaviour |

@@ -76,6 +76,14 @@ class EngineTracksTest {
             .setRoleFlags(C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND)
     })
 
+    @Test fun onlyAnEntirelyUnsupportedSoundtrackNeedsConversion() {
+        assertNull(missingDecoder(Tracks(listOf(video, pgs))))
+        assertNull(missingDecoder(Tracks(listOf(video, japanese, english))))
+        assertEquals(PlaybackFailure.AUDIO, missingDecoder(Tracks(listOf(video, japanese))))
+        val unsupported = group(format("5", MimeTypes.VIDEO_H265, null), supported = false)
+        assertEquals(PlaybackFailure.DECODER, missingDecoder(Tracks(listOf(unsupported, japanese))))
+    }
+
     @Test fun media3TracksDescribeEachAudioAndTextTrack() {
         val tracks = media3Tracks(Tracks(listOf(video, english, japanese, pgs)))
         assertEquals(listOf("1:0:2", "2:0:3"), tracks.audio.map { it.id })
@@ -88,6 +96,17 @@ class EngineTracksTest {
         assertEquals("3:0:4", subtitle.id)
         assertEquals("PGS · Forced · SDH", TrackUi.detailLabel(subtitle))
         assertFalse(subtitle.selected)
+    }
+
+    @Test fun mergedSidecarsKeepTheirExternalLabelAndSelectionId() {
+        // MergingMediaPeriod prefixes each format id with the source index.
+        val captions = group(format("1:external-3", MimeTypes.APPLICATION_SUBRIP, "en"), selected = true)
+        val embedded = group(format("0:3", MimeTypes.APPLICATION_SUBRIP, "en"))
+        val tracks = Tracks(listOf(video, embedded, captions))
+        val list = media3Tracks(tracks).subtitles
+        assertFalse(list.first().external)
+        assertTrue(list.last().external && list.last().selected)
+        assertEquals(captions, findMedia3Track(tracks, C.TRACK_TYPE_TEXT, list.last().id)?.first)
     }
 
     @Test fun media3IdsOnlyEverNameTheTrackTheyWereGivenFor() {

@@ -734,6 +734,7 @@ class PlaybackController(private val activity: Activity) {
                     else -> {
                         opening = false
                         stream = opened.first
+                        (stream as? CompatibilityStream)?.media3Timing = !useMpv
                         launch(useMpv, Uri.parse(url), target, item, current)
                     }
                 }
@@ -854,6 +855,7 @@ class PlaybackController(private val activity: Activity) {
                 }
                 fellBackFor = item.title.id
                 compat = true
+                if (reason == PlaybackFailure.AUDIO) path = ServerPath.AUDIO_ONLY
                 fallbackNotice = PlaybackUi.fallbackMessage(reason, useMpv)
                 if (autoplayHeld) {
                     // Focus went elsewhere (the system menu): get ready, but wait for Play.
@@ -1402,6 +1404,8 @@ internal object PlaybackUi {
 
     fun fallbackMessage(reason: PlaybackFailure, mpv: Boolean): String {
         val player = if (mpv) "mpv" else "Media3"
+        if (reason == PlaybackFailure.AUDIO)
+            return "$player couldn't decode the soundtrack. Trying Convert audio to keep the original video."
         val why = if (reason == PlaybackFailure.DECODER) "couldn't decode the original file" else "stopped with an error"
         return "$player $why, so the server is converting it. Turn Compatibility off to try the original again."
     }
@@ -1418,6 +1422,10 @@ internal object PlaybackUi {
             PlaybackFailure.DECODER ->
                 if (compatibility) "The headset couldn't play the server's compatibility stream with $player. Try $other."
                 else "$player can't decode this video on the headset. $next"
+            PlaybackFailure.AUDIO -> {
+                val options = if (library && compatibilityAvailable) "Try $other or Convert audio." else "Try $other."
+                "$player can't decode any soundtrack. $options"
+            }
             PlaybackFailure.SOURCE ->
                 "Couldn't load the video. Check the network and the Jellyfin server, then start a player again."
             PlaybackFailure.OTHER -> "Playback stopped with an error in $player. $next"

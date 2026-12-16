@@ -77,6 +77,8 @@ internal class CompatibilityStream(
     /** Compatibility converts by design; a copy path is confirmed at its first segment. */
     @Volatile private var verified = path == ServerPath.COMPATIBILITY
 
+    @Volatile internal var media3Timing = false
+
     /** Why a copy path was stopped instead of converting what it promised to copy; null otherwise. */
     @Volatile var refusal: PathRefused? = null
         private set
@@ -220,7 +222,8 @@ internal class CompatibilityStream(
                 append("\r\n")
             }
             output.write(headers.toByteArray())
-            response.body?.byteStream()?.copyTo(output, 64 * 1024)
+            if (media3Timing && path != ServerPath.COMPATIBILITY) response.body!!.source().copyForMedia3(output)
+            else response.body?.byteStream()?.copyTo(output, 64 * 1024)
         }
     }
 
