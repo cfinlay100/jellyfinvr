@@ -33,6 +33,9 @@ class PlaybackTracksTest {
         override var onFailed: (PlaybackFailure) -> Unit = {}
         override var onTracks: (TrackList) -> Unit = {}
         override val canDelaySubtitles get() = mpv
+        override val canDelayAudio get() = mpv
+        val audioDelays = mutableListOf<Long>()
+        override fun setAudioDelay(delayMs: Long) { audioDelays += delayMs }
         val selections = mutableListOf<Pair<TrackKind, String?>>()
         val delays = mutableListOf<Long>()
         /** Volume changes and starts, in the order the controller sent them. */
@@ -96,6 +99,71 @@ class PlaybackTracksTest {
         audio = listOf(audio("1", "eng", "ac3", 6, selected = true), audio("2", "jpn", "aac", 2)),
         subtitles = listOf(sub("1", "eng", "subrip", selected = true), sub("2", "jpn", "ass")),
     )
+
+    @Test fun audioDelayRemainsIndependentAndResetsOnNewTitle() {
+        controller.lab(false)
+        tap("mpv")
+        val mpv = engines.single()
+        mpv.onTracks(mpvTracks)
+        tap("Audio")
+        tap("+0.5 s")
+        tap("−0.1 s")
+        assertEquals(listOf(500L, 400L), mpv.audioDelays)
+        assertTrue(mpv.delays.isEmpty())
+        tap("Media3")
+        assertTrue("Audio delay needs mpv" in shown())
+        tap("mpv")
+        assertEquals(listOf(400L), engines.last().audioDelays)
+        java.io.File(activity.filesDir, "reference.mkv").writeBytes(ByteArray(16))
+        tap("Demo")
+        tap("mpv")
+        assertTrue(engines.last().audioDelays.isEmpty())
+    }
+
+    @Test fun preferredTracksApplyWhenAudioAndSubtitlesArriveSeparately() {
+        controller.lab(false)
+        tap("mpv")
+        engines.single().onTracks(mpvTracks)
+        tap("Audio")
+        tap("Japanese")
+        tap("Prefer Japanese")
+        tap("Subtitles")
+        tap("Forced only")
+        java.io.File(activity.filesDir, "reference.mkv").writeBytes(ByteArray(16))
+        tap("Demo")
+        tap("mpv")
+        val next = engines.last()
+        next.onTracks(TrackList(audio = mpvTracks.audio))
+        next.onTracks(mpvTracks)
+        next.onTracks(mpvTracks)
+        assertEquals(listOf(TrackKind.AUDIO to "2", TrackKind.SUBTITLE to null), next.selections)
+    }
+
+    @Test fun captionControlsApplyLiveAndPersistWithinBounds() {
+        var applied = CaptionStyle()
+        controller.onCaptionStyle = { applied = it }
+        controller.lab(false)
+        tap("Media3")
+        engines.single().onTracks(mpvTracks)
+        tap("Subtitles")
+        tap("Larger")
+        tap("Higher")
+        assertEquals(CaptionStyle(110, 5), applied)
+        assertEquals(applied, PlaybackDefaults(activity).captions)
+        tap("Text 110%")
+        tap("Lift 5%")
+        assertEquals(CaptionStyle(), applied)
+        assertEquals(CaptionStyle(70, 30), CaptionStyle(-10, 500).safe())
+    }
+
+    @Test fun changingBufferOnlyAffectsLaterStarts() {
+        controller.lab(false)
+        tap("mpv")
+        tap("Buffer: Default")
+        assertEquals(BufferChoice.SHORT, PlaybackDefaults(activity).buffer)
+        assertEquals(1, engines.size)
+        assertEquals(false, engines.single().closed)
+    }
 
     @Test fun chooserListsTracksAndSwitchesInPlace() {
         tap("Audio")

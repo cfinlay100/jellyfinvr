@@ -277,7 +277,7 @@ class JellyfinClient(server: String, val deviceId: String) {
 
     /** Tagline, genres, cast and versions for the details page. */
     fun details(account: Account, id: String): TitleDetails {
-        val json = single(account, id, "Taglines,Genres,People,MediaSources") ?: return TitleDetails()
+        val json = single(account, id, "Taglines,Genres,People,MediaSources,RemoteTrailers") ?: return TitleDetails()
         fun facets(key: String) = json.optJSONArray(key)?.let { list ->
             (0 until list.length()).mapNotNull { list.optJSONObject(it) }.mapNotNull { item ->
                 val facetId = item.string("Id")?.takeIf { it.matches(ID) } ?: return@mapNotNull null
@@ -294,6 +294,9 @@ class JellyfinClient(server: String, val deviceId: String) {
             genres = facets("GenreItems").map { it.second }.distinctBy { it.id },
             cast = cast,
             versions = json.optJSONArray("MediaSources")?.length() ?: 0,
+            remoteTrailers = json.optJSONArray("RemoteTrailers")?.let { list ->
+                ExternalTrailers.all((0 until list.length()).map { list.optJSONObject(it)?.string("Url") })
+            }.orEmpty(),
         )
     }
 
@@ -334,14 +337,76 @@ class JellyfinClient(server: String, val deviceId: String) {
         return parse(call(post(url, json(body)), account), JSONObject::class.java)
     }
 
-    /** The chapters of item [id] in time order, or an empty list when it has none. */
+    /**
+     * The chapters of item [id] in time order, or an empty list when it has none. A chapter the
+     * server extracted a still for carries its [ChapterImage].
+     */
     fun chapters(account: Account, id: String): List<Chapter> {
         val chapters = single(account, id, "Chapters")?.optJSONArray("Chapters") ?: return emptyList()
         return (0 until chapters.length()).mapNotNull { index ->
             val json = chapters.optJSONObject(index) ?: return@mapNotNull null
             val start = (json.long("StartPositionTicks") ?: return@mapNotNull null) / TICKS_PER_MS
-            if (start < 0) null else Chapter(json.string("Name")?.trim().orEmpty(), start)
+            // The image is addressed by the chapter's place in the server's list, before sorting.
+            val image = json.string("ImageTag")?.takeIf { index < MAX_CHAPTERS && it.matches(IMAGE_TAG) }
+                ?.let { ChapterImage(index, it) }
+            if (start < 0) null else Chapter(json.string("Name")?.trim().orEmpty(), start, image)
         }.sortedBy { it.startMs }.distinctBy { it.startMs }
+    }
+
+    /** The still for a chapter of item [id], at most [PREVIEW_WIDTH] wide, or null when the server has none. */
+    fun chapterImage(account: Account, id: String, image: ChapterImage): ByteArray? {
+        require(image.index in 0 until MAX_CHAPTERS && image.tag.matches(IMAGE_TAG)) { "Invalid chapter image" }
+        val url = url("Items", itemId(id), "Images", "Chapter", image.index.toString()).newBuilder()
+            .addQueryParameter("tag", image.tag)
+            .addQueryParameter("maxWidth", PREVIEW_WIDTH.toString())
+            .addQueryParameter("quality", "80")
+            .build()
+        return preview(url, account)
+    }
+
+    /**
+     * The trickplay stills of item [id] for its own media source (or its first, when the server
+     * keys them differently), at the width nearest [PREVIEW_WIDTH]. Null when the server has none,
+     * including servers older than Jellyfin 10.9.
+     */
+    fun trickplay(account: Account, id: String): Trickplay? {
+        val sources = single(account, id, "Trickplay")?.optJSONObject("Trickplay") ?: return null
+        val keys = sources.keys().asSequence().toList()
+        val source = keys.firstOrNull { it.equals(id, ignoreCase = true) } ?: keys.firstOrNull() ?: return null
+        if (!source.matches(ID)) return null
+        val widths = sources.optJSONObject(source) ?: return null
+        return widths.keys().asSequence().mapNotNull { widths.optJSONObject(it) }.mapNotNull { info ->
+            val width = info.long("Width")?.toInt() ?: return@mapNotNull null
+            val height = info.long("Height")?.toInt() ?: return@mapNotNull null
+            val across = info.long("TileWidth")?.toInt() ?: return@mapNotNull null
+            val down = info.long("TileHeight")?.toInt() ?: return@mapNotNull null
+            val count = info.long("ThumbnailCount")?.toInt() ?: return@mapNotNull null
+            val interval = info.long("Interval") ?: return@mapNotNull null
+            val valid = width in 16..MAX_TRICKPLAY_EDGE && height in 9..MAX_TRICKPLAY_EDGE &&
+                across in 1..MAX_TILE_GRID && down in 1..MAX_TILE_GRID &&
+                width * across <= MAX_TILE_EDGE && height * down <= MAX_TILE_EDGE &&
+                count in 1..MAX_TRICKPLAY_STILLS && interval in 100L..3_600_000L
+            if (valid) Trickplay(source, width, height, across, down, count, interval) else null
+        }.minByOrNull { kotlin.math.abs(it.width - PREVIEW_WIDTH) }
+    }
+
+    /** Tile [index] of [trickplay] for item [id], or null when the server doesn't have it. */
+    fun trickplayTile(account: Account, id: String, trickplay: Trickplay, index: Int): ByteArray? {
+        require(index in 0 until trickplay.tiles && trickplay.mediaSourceId.matches(ID)) { "Invalid trickplay tile" }
+        val url = url("Videos", itemId(id), "Trickplay", trickplay.width.toString(), "$index.jpg").newBuilder()
+            .addQueryParameter("mediaSourceId", trickplay.mediaSourceId)
+            .build()
+        return preview(url, account)
+    }
+
+    /** A preview image; a missing one is null, not an error. */
+    private fun preview(url: HttpUrl, account: Account): ByteArray? {
+        val (code, body) = send(get(url), account, MAX_PREVIEW_BYTES)
+        return when {
+            body != null -> body
+            code == 404 -> null
+            else -> throw failure(code, account)
+        }
     }
 
     /** The episode after [episode] in its series, or null for the last one or a non-episode. */
@@ -496,6 +561,15 @@ class JellyfinClient(server: String, val deviceId: String) {
         private const val MAX_JSON_BYTES = 8L * 1024 * 1024
         private const val MAX_IMAGE_BYTES = 16L * 1024 * 1024
         private const val TICKS_PER_MS = 10_000L
+        /** Preview stills on the timeline and in the chapter list. */
+        const val PREVIEW_WIDTH = 320
+        private const val MAX_PREVIEW_BYTES = 4L * 1024 * 1024
+        private const val MAX_CHAPTERS = 500
+        private const val MAX_TRICKPLAY_EDGE = 1920
+        private const val MAX_TILE_GRID = 32
+        private const val MAX_TILE_EDGE = 8192
+        private const val MAX_TRICKPLAY_STILLS = 1_000_000
+        private val IMAGE_TAG = Regex("[A-Za-z0-9]{1,128}")
         private val JSON = "application/json".toMediaType()
         private val EMPTY = ByteArray(0).toRequestBody(null)
         private val SAFE_VALUE = Regex("[A-Za-z0-9._~-]{1,512}")

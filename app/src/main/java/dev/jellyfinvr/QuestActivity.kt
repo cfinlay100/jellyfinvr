@@ -15,12 +15,15 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.meta.spatial.core.ComponentBase
 import com.meta.spatial.core.Entity
 import com.meta.spatial.core.Pose
 import com.meta.spatial.core.Quaternion
 import com.meta.spatial.core.SpatialFeature
+import com.meta.spatial.core.Vector2
 import com.meta.spatial.core.Vector3
 import com.meta.spatial.runtime.DepthTest
+import com.meta.spatial.runtime.PanelSceneObject
 import com.meta.spatial.runtime.ReferenceSpace
 import com.meta.spatial.runtime.SessionState
 import com.meta.spatial.toolkit.AppSystemActivity
@@ -59,13 +62,15 @@ class QuestActivity : AppSystemActivity() {
       controller.onReported = { if (!watching) home?.refresh() }
       controller.onAspect = { ratio ->
         sourceAspect = ratio
-        val shown = aspectChoice.applied(ratio)
+        applyVideoCrop()
+        val shown = aspectChoice.applied(ratio, customAspect)
         if (watching && shown != displayLayout.aspect) {
           displayLayout = displayLayout.copy(aspect = shown).clamped()
           // Recalculate the maximum picture bounds when the source aspect changes.
           layoutScene()
         }
       }
+      controller.onCaptionStyle = ::applyCaptionStyle
       controller.onSubtitle = { text ->
         runOnUiThread {
           pendingSubtitle = text
@@ -92,11 +97,20 @@ class QuestActivity : AppSystemActivity() {
   /** The source's own shape, and the viewer's saved choice of how to show it. */
   private var sourceAspect = ScreenLayout.BASE_ASPECT
   private var aspectChoice = AspectChoice.ORIGINAL
+  private var customAspect = ScreenLayout.BASE_ASPECT
+  private var cropZoom = 100
+  private var videoPanel: PanelSceneObject? = null
+  private var customLabel: Button? = null
+  private var cropButton: Button? = null
   private var aspectButtons = emptyMap<AspectChoice, Button>()
   private var deck: PlayerDeck? = null
   private var lights: HouseLights? = null
   private var roomNote: TextView? = null
   private var brightness = 65
+  /** Degrees the picture wraps through; see [ScreenCurve]. Flat unless the viewer curves it. */
+  private var curve = ScreenCurve.FLAT
+  private val screenShape = CurvedPanel(SCREEN_WIDTH, SCREEN_HEIGHT)
+  private val subtitleShape = CurvedPanel(SUBTITLE_WIDTH, SUBTITLE_HEIGHT)
   private var controlsCollapsed = false
   private val motion = PanelMotion()
   private val panelMode: PanelMode
@@ -144,6 +158,10 @@ class QuestActivity : AppSystemActivity() {
         subtitleOffset = prefs.getFloat("subtitleOffset", ScreenLayout.DEFAULT_SUBTITLE_OFFSET),
     ).clamped()
     brightness = prefs.getInt("houseLights", 65).coerceIn(0, 100)
+    customAspect = AspectChoice.CUSTOM.applied(sourceAspect,
+        prefs.getFloat(AspectChoice.CUSTOM_PREF, ScreenLayout.BASE_ASPECT))
+    cropZoom = prefs.getInt(AspectChoice.CROP_PREF, 100).coerceIn(100, 150)
+    curve = ScreenCurve.restore(prefs.getInt(ScreenCurve.PREF, ScreenCurve.FLAT))
     aspectChoice = AspectChoice.restore(prefs.getString(AspectChoice.PREF, null))
     surroundings = Surroundings.restore(
         prefs.getString(Surroundings.PREF, null), prefs.getBoolean(Surroundings.LEGACY_PREF, true))
@@ -284,6 +302,7 @@ class QuestActivity : AppSystemActivity() {
                     display = PixelDisplayOptions(width = 1920, height = 1080),
                 )
               },
+              panelSetup = { panel, _ -> attachCurved(screenShape, panel) },
           ),
           ViewPanelRegistration(
               SUBTITLE_PANEL,
@@ -293,6 +312,13 @@ class QuestActivity : AppSystemActivity() {
                     shape = QuadShapeOptions(width = SUBTITLE_WIDTH, height = SUBTITLE_HEIGHT),
                     display = DpDisplayOptions(width = 1280f, height = 720f),
                 )
+              },
+              panelSetupWithRootView = { _, panel, _ ->
+                // A curved screen's layer is centred on its axis, near the viewer, so the compositor's
+                // distance order can no longer be trusted: captions are lifted above the picture.
+                panel.panelShapeConfig?.layerConfig?.zIndex = SUBTITLE_LAYER
+                panel.layer?.setZIndex(SUBTITLE_LAYER)
+                attachCurved(subtitleShape, panel)
               },
           ),
           ViewPanelRegistration(
@@ -307,10 +333,10 @@ class QuestActivity : AppSystemActivity() {
                 )
               },
               panelSetupWithRootView = { _, panel, _ ->
-                // Video and captions use layer 0. The panel mask must also clear nearer cinema
+                // Video uses layer 0 and captions layer 1. The panel mask must also clear nearer cinema
                 // geometry, while retaining the normal transparent pixels and pointer rendering.
-                panel.panelShapeConfig?.layerConfig?.zIndex = 1 // Retain priority on surface resize.
-                panel.layer?.setZIndex(1)
+                panel.panelShapeConfig?.layerConfig?.zIndex = CONTROLS_LAYER // Retain priority on surface resize.
+                panel.layer?.setZIndex(CONTROLS_LAYER)
                 panel.materials?.forEach { it.setDepthTest(DepthTest.ALWAYS) }
               },
           ),
@@ -334,6 +360,9 @@ class QuestActivity : AppSystemActivity() {
     sceneReady = false
     deck?.exit()
     ui.removeCallbacks(disarmSave)
+    videoPanel = null
+    screenShape.detach()
+    subtitleShape.detach()
     cinema.hide()
     home?.close()
     playback.surface(null)
@@ -344,9 +373,22 @@ class QuestActivity : AppSystemActivity() {
   private fun subtitleTextView(ctx: Context): View =
       SubtitleView(ctx).apply {
         subtitleView = this
+        applyCaptionStyle(PlaybackDefaults(ctx).captions)
         setBackgroundColor(Color.TRANSPARENT)
         showSubtitle(pendingSubtitle)
       }
+
+  private fun applyCaptionStyle(style: CaptionStyle) {
+    subtitleView?.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * style.scale)
+    subtitleView?.setBottomPaddingFraction(SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION + style.lift / 100f)
+  }
+
+  // Clip only the decoder texture. Panel geometry and the separate caption layer stay in place.
+  private fun applyVideoCrop() {
+    val crop = aspectChoice.crop(sourceAspect, cropZoom)
+    videoPanel?.layer?.setClip(Vector2(crop.horizontal, crop.vertical),
+        Vector2(1f - crop.horizontal, 1f - crop.vertical))
+  }
 
   private fun showSubtitle(cues: List<Cue>) {
     subtitleView?.setCues(cues)
@@ -412,6 +454,7 @@ class QuestActivity : AppSystemActivity() {
       tap("Subs nearer") { moveSubtitles(-DEPTH_STEP) }
       tap("Subs farther") { moveSubtitles(DEPTH_STEP) }
       tap("Reset") {
+        setCurve(ScreenCurve.FLAT)
         motion.clearZoom()
         motion.centre(panelMode)
         motion.resetControls(panelMode)
@@ -419,14 +462,25 @@ class QuestActivity : AppSystemActivity() {
         adjust { ScreenLayout(aspect = it.aspect) }
       }
     }
+    fun picture(choice: AspectChoice, custom: Float = customAspect, zoom: Int = cropZoom) {
+      aspectChoice = choice
+      customAspect = AspectChoice.CUSTOM.applied(sourceAspect, custom)
+      cropZoom = zoom
+      prefs.edit().putString(AspectChoice.PREF, choice.key)
+          .putFloat(AspectChoice.CUSTOM_PREF, customAspect).putInt(AspectChoice.CROP_PREF, cropZoom).apply()
+      adjust { it.copy(aspect = choice.applied(sourceAspect, customAspect)) }
+      applyVideoCrop()
+    }
     screen.line {
-      aspectButtons = AspectChoice.values().associateWith { choice ->
-        tap(choice.label) {
-          aspectChoice = choice
-          prefs.edit().putString(AspectChoice.PREF, choice.key).apply()
-          adjust { it.copy(aspect = choice.applied(sourceAspect)) }
-        }
+      aspectButtons = AspectChoice.entries.filter { it != AspectChoice.CUSTOM }.associateWith { choice ->
+        tap(choice.label) { picture(choice, zoom = if (choice == AspectChoice.ORIGINAL) 100 else cropZoom) }
       }
+    }
+    screen.line {
+      tap("Narrower") { picture(AspectChoice.CUSTOM, displayLayout.aspect - .05f) }
+      customLabel = tap("Custom") { picture(AspectChoice.CUSTOM) }
+      tap("Wider") { picture(AspectChoice.CUSTOM, displayLayout.aspect + .05f) }
+      cropButton = tap("Crop") { picture(aspectChoice, zoom = if (cropZoom >= 150) 100 else cropZoom + 10) }
     }
     screen.line {
       slotButtons = PresetSlot.values().associateWith { slot -> tap(slot.label) { usePreset(slot) } }
@@ -449,6 +503,8 @@ class QuestActivity : AppSystemActivity() {
         placeScreen()
         updateSizeLabel()
       }
+      tap("Flatter") { setCurve(ScreenCurve.step(curve, -1)) }
+      tap("More curve") { setCurve(ScreenCurve.step(curve, +1)) }
     }
     home?.close()
     val browser = HomePanel(ctx,
@@ -582,12 +638,14 @@ class QuestActivity : AppSystemActivity() {
 
   private fun placeScreen() {
     val settings = motion.layout(displayLayout, panelMode)
-    val rotation = pictureRotation()
-    screenEntity?.setComponents(listOf(
-        Transform(oriented(rotation, settings.distance)),
-        Scale(Vector3(settings.widthScale, settings.heightScale, 1f)),
-    ))
+    screenEntity?.setComponents(
+        placed(screenShape, settings, settings.distance, 1f, SCREEN_WIDTH, SCREEN_HEIGHT))
     placeSubtitles()
+    // Captions that could not curve flatten the picture too, so the two never disagree.
+    if (subtitleShape.failed && screenShape.applied != null) {
+      screenEntity?.setComponents(
+          placed(screenShape, settings, settings.distance, 1f, SCREEN_WIDTH, SCREEN_HEIGHT))
+    }
     // The room grows to clear the picture; a failed refit drops to the void.
     if (cinema.shown && !cinema.show(settings, brightness)) applyEnvironment()
   }
@@ -632,12 +690,61 @@ class QuestActivity : AppSystemActivity() {
 
   private fun placeSubtitles() {
     val layout = motion.layout(displayLayout, panelMode)
-    val k = layout.subtitleScale
-    subtitleEntity?.setComponents(listOf(
-        Transform(oriented(pictureRotation(), layout.subtitleDistance)),
-        Scale(Vector3(layout.widthScale * k, layout.heightScale * k, 1f)),
-    ))
+    subtitleEntity?.setComponents(placed(
+        subtitleShape, layout, layout.subtitleDistance, layout.subtitleScale, SUBTITLE_WIDTH, SUBTITLE_HEIGHT))
   }
+
+  /**
+   * Pose and scale for the picture or its captions, [shrink] times the picture's size at [distance].
+   * A flat panel scales each axis to fit the picture. A curved one keeps the picture's shape in its
+   * cylinder and scales uniformly about the axis, which sits behind the centre by the radius.
+   * Captions use the same curve shrunk toward the eye, so they stay over the same part of the picture.
+   */
+  private fun placed(
+      panel: CurvedPanel,
+      layout: ScreenLayout,
+      distance: Float,
+      shrink: Float,
+      width: Float,
+      height: Float,
+  ): List<ComponentBase> {
+    val wanted = CurvedShape.of(shownCurve, layout.aspect, width, height)
+    // A failed curve can rebuild a flat layer and clear its clip even when the shape is unchanged.
+    val rebuilt = panel.show(wanted)
+    if (panel === screenShape && rebuilt) applyVideoCrop()
+    val rotation = pictureRotation()
+    val shape = panel.applied ?: return listOf(
+        Transform(oriented(rotation, distance)),
+        Scale(Vector3(layout.widthScale * shrink, layout.heightScale * shrink, 1f)),
+    )
+    val scale = layout.size * shrink
+    return listOf(
+        Transform(oriented(rotation, shape.axisDistance(distance, scale))),
+        Scale(Vector3(scale, scale, scale)),
+    )
+  }
+
+  /** Remember a newly created panel, then give it the current curve once the frame settles. */
+  private fun attachCurved(shape: CurvedPanel, panel: PanelSceneObject) {
+    shape.attach(panel)
+    if (shape === screenShape) {
+      videoPanel = panel
+      applyVideoCrop()
+    }
+    ui.post { if (sceneReady) placeScreen() }
+  }
+
+  private fun setCurve(degrees: Int) {
+    if (degrees == curve) return
+    curve = degrees
+    prefs.edit().putInt(ScreenCurve.PREF, degrees).apply()
+    placeScreen()
+    updateLabels(if (shownCurve != curve) "Curved screen unavailable, staying flat" else null)
+  }
+
+  /** The curve actually on screen: flat for the rest of the session once a reshape has failed. */
+  private val shownCurve: Int
+    get() = if (screenShape.failed || subtitleShape.failed) ScreenCurve.FLAT else curve
 
   private fun persist() {
     prefs.edit()
@@ -659,6 +766,9 @@ class QuestActivity : AppSystemActivity() {
         environment.cinema -> "Adjust the auditorium lighting without changing picture brightness."
         else -> "Choose Cinema to adjust the house lights."
       }
+      customLabel?.text = String.format(java.util.Locale.ROOT, "Custom %.2f:1", customAspect)
+      customLabel?.backgroundTintList = if (aspectChoice == AspectChoice.CUSTOM) active else idle
+      cropButton?.text = "Crop $cropZoom%"
       aspectButtons.forEach { (choice, button) -> button.backgroundTintList = if (choice == aspectChoice) active else idle }
       passthroughButton?.backgroundTintList = if (current == Surroundings.PASSTHROUGH) active else idle
       voidButton?.backgroundTintList = if (current == Surroundings.VOID) active else idle
@@ -671,8 +781,9 @@ class QuestActivity : AppSystemActivity() {
 
   private fun updateSizeLabel(note: String? = null) {
     val label = sizeLabel ?: return
-    val text = if (moveControlsOnly) "Hold either grip to move the controls. Release to link them here." else note ?: "%.0f%%  ·  %.2f m away  ·  tilt %.0f°  ·  subtitles %.2f m".format(
-        motion.layout(displayLayout, panelMode).size * 100, displayLayout.distance, displayLayout.elevation, displayLayout.subtitleDistance)
+    val text = if (moveControlsOnly) "Hold either grip to move the controls. Release to link them here." else note ?: "%.0f%%  ·  %.2f m away  ·  tilt %.0f°  ·  %s  ·  subtitles %.2f m".format(
+        motion.layout(displayLayout, panelMode).size * 100, displayLayout.distance, displayLayout.elevation,
+        ScreenCurve.label(shownCurve), displayLayout.subtitleDistance)
     if (label.text != text) label.text = text
   }
 
@@ -688,6 +799,8 @@ class QuestActivity : AppSystemActivity() {
     private const val SUBTITLE_WIDTH = SCREEN_WIDTH
     private const val SUBTITLE_HEIGHT = SCREEN_HEIGHT
     private const val DEPTH_STEP = 0.25f
+    private const val SUBTITLE_LAYER = 1
+    private const val CONTROLS_LAYER = 2
 
     private const val TAP_HEIGHT_DP = 80f
     private const val TAP_TEXT_SP = 22f

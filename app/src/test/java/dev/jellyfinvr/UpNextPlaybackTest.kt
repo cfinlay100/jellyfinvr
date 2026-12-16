@@ -215,6 +215,43 @@ class UpNextPlaybackTest {
         assertFalse("Chapters" in buttons())
     }
 
+    @Test fun originalOnlySkipsAutomaticNegotiationOnNewTitles() {
+        controller.compatibility = { _, _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
+        PlaybackDefaults(activity).autoFallback = false
+        val requests = mutableListOf<String>()
+        controller.decide = { _, id ->
+            requests += id
+            PlaybackNegotiation.Decision.Convert("HDR10")
+        }
+        open(first)
+        settle { engines.isNotEmpty() }
+        assertTrue(requests.isEmpty())
+        assertFalse(controller.strictHardware())
+        assertTrue("Original only" in buttons())
+        assertFalse(buttons().any { it.startsWith("Converted:") })
+        tap("Original only")
+        open(second)
+        settle { "Compatibility ✓" in buttons() }
+        assertEquals(listOf(second.id), requests)
+        assertTrue("Compatibility ✓" in buttons())
+    }
+
+    @Test fun originalOnlyPersistsAndStillAllowsManualConversion() {
+        controller.compatibility = { _, _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
+        open(first)
+        tap("Auto fallback")
+        assertFalse(PlaybackDefaults(activity).autoFallback)
+        engines.single().onFailed(PlaybackFailure.DECODER)
+        idle()
+        assertTrue("Original only" in buttons())
+        assertEquals(1, engines.size)
+        tap("Compatibility")
+        settle { engines.size == 2 }
+        assertEquals(2, engines.size)
+        assertTrue("Compatibility ✓" in buttons())
+        assertFalse(PlaybackDefaults(activity).autoFallback)
+    }
+
     @Test fun aFailedOriginalFallsBackToCompatibilityOnce() {
         val opened = mutableListOf<String>()
         controller.compatibility = { _, id, _ ->

@@ -20,7 +20,12 @@ class FixtureTest {
         val http = OkHttpClient.Builder().followRedirects(false).build()
         try {
             val movie = api.list(a, "movies").single { it.name == "Signal" }
-            assertEquals(listOf(Chapter("Opening", 0), Chapter("Heist", 120_000)), api.chapters(a, movie.id))
+            val chapters = api.chapters(a, movie.id)
+            assertEquals(listOf("Opening" to 0L, "Heist" to 120_000L), chapters.map { it.name to it.startMs })
+            val image = requireNotNull(chapters.first().image) { "No chapter still" }
+            assertTrue(requireNotNull(api.chapterImage(a, movie.id, image)).size > 100)
+            val grid = requireNotNull(api.trickplay(a, movie.id)) { "No trickplay metadata" }
+            assertTrue(requireNotNull(api.trickplayTile(a, movie.id, grid, 0)).size > 100)
             val details = api.details(a, movie.id)
             assertEquals("Nothing stays new.", details.tagline)
             assertEquals(listOf("Drama"), details.genres.map { it.name })

@@ -66,7 +66,13 @@ class Media3Engine(
     /** Media3 hands cues over as they become current, so there is no lookahead to shift them earlier. */
     override val canDelaySubtitles = false
     private val appContext = context.applicationContext
-    private val player = ExoPlayer.Builder(context, SdrRenderers(context, hardwareOnly)).build()
+    private val player = ExoPlayer.Builder(context, SdrRenderers(context, hardwareOnly)).apply {
+        PlaybackDefaults(context).buffer.seconds?.let { seconds ->
+            val target = seconds * 1000
+            setLoadControl(androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                .setBufferDurationsMs(target, target, 2500, 5000).build())
+        }
+    }.build()
     private val handler = Handler(Looper.getMainLooper())
     private var decoder = "Starting"
     private var stalls = 0
@@ -269,6 +275,9 @@ class Media3Engine(
         val counters = player.videoDecoderCounters
         counters?.ensureUpdated()
         val audio = player.audioFormat
+        val video = player.videoFormat
+        val stream = streamStats(video?.width, video?.height, video?.bitrate?.toDouble(),
+            player.totalBufferedDuration / 1000.0)
         val state = when (player.playbackState) {
             Player.STATE_BUFFERING -> "Buffering"
             Player.STATE_ENDED -> "Ended"
@@ -278,7 +287,8 @@ class Media3Engine(
         status(player.playerError?.errorCodeName ?:
             "$state ${player.currentPosition / 1000}s · $decoder · ${audio?.sampleMimeType ?: "no audio"} " +
             "${audio?.channelCount ?: "?"}ch source · ${sub?.getTrackFormat(0)?.sampleMimeType ?: "subs off"}\n" +
-            "Dropped ${counters?.droppedBufferCount ?: 0} · rendered ${counters?.renderedOutputBufferCount ?: 0} · buffering events $stalls")
+            "${video?.sampleMimeType ?: "—"} · $stream\n" +
+            "Dropped ${counters?.droppedBufferCount ?: "—"} · rendered ${counters?.renderedOutputBufferCount ?: "—"} · buffering events $stalls")
         tick()
         handler.postDelayed(reportTask, 1000)
     }

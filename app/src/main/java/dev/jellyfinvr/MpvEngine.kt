@@ -27,6 +27,7 @@ class MpvEngine(
     @Volatile override var onTracks: (TrackList) -> Unit = {}
     /** libmpv applies `sub-delay` inside its own renderer, so PGS and ASS stay native. */
     override val canDelaySubtitles = true
+    override val canDelayAudio = true
     private val context = activity.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val thread = HandlerThread("mpv-playback").apply { start() }
@@ -270,6 +271,18 @@ class MpvEngine(
         }
     }
 
+    internal fun applyCaptions(style: CaptionStyle) = enqueue {
+        runCatching {
+            player?.setPropertyDouble("sub-scale", style.scale.toDouble())
+            player?.setPropertyDouble("sub-pos", 100.0 - style.lift)
+        }.onFailure { publish("libmpv: caption adjustments unavailable") }
+    }
+
+    override fun setAudioDelay(delayMs: Long) = enqueue {
+        runCatching { player?.setPropertyDouble("audio-delay", delayMs / 1000.0) }
+            .onFailure { publish("libmpv: audio delay unavailable") }
+    }
+
     override fun setSubtitleDelay(delayMs: Long) = enqueue {
         // An option-backed property: it also applies to files loaded later by this player.
         runCatching { player?.setPropertyDouble("sub-delay", delayMs / 1000.0) }
@@ -444,7 +457,12 @@ class MpvEngine(
         option("video-sync", "audio")
         option("cache", "yes")
         option("demuxer-max-bytes", "64MiB")
-        option("demuxer-readahead-secs", "20")
+        val seconds = PlaybackDefaults(context).buffer.seconds
+        option("demuxer-readahead-secs", (seconds ?: 20).toString())
+        if (seconds != null) option("cache-secs", seconds.toString())
+        val captions = PlaybackDefaults(context).captions
+        option("sub-scale", captions.scale.toString())
+        option("sub-pos", (100 - captions.lift).toString())
         option("sub-auto", "no")
         option("sub-visibility", "yes")
         option("sub-ass", "yes")
@@ -477,7 +495,7 @@ class MpvEngine(
 
     private fun publishStats(mpv: MPV) {
         fun text(name: String) = mpv.getPropertyString(name) ?: "—"
-        fun number(name: String) = mpv.getPropertyDouble(name)
+        fun number(name: String) = runCatching { mpv.getPropertyDouble(name) }.getOrNull()
         fun decimal(value: Double?) = value?.let { String.format(Locale.US, "%.2f", it) } ?: "—"
         val state = when {
             playbackState in listOf("Finished", "Playback failed", "Stopped") -> playbackState
@@ -489,7 +507,9 @@ class MpvEngine(
         val duration = number("duration")?.toInt() ?: 0
         publish(buildString {
             append("libmpv · $state · ${time}s / ${duration}s\n")
-            append("${text("video-format")} ${text("width")}×${text("height")} · hwdec ${text("hwdec-current")}\n")
+            val stream = streamStats(number("width")?.toInt(), number("height")?.toInt(),
+                number("video-bitrate"), number("demuxer-cache-duration"))
+            append("${text("video-format")} · $stream · hwdec ${text("hwdec-current")}\n")
             append("fps ${decimal(number("estimated-vf-fps"))} · dropped ${text("frame-drop-count")}")
             append(" · decoder dropped ${text("decoder-frame-drop-count")} · A/V ${decimal(number("avsync")?.times(1000))} ms\n")
             append("audio ${text("aid")} (${text("audio-codec-name")}) · subtitles ${text("sid")} (native)\n")

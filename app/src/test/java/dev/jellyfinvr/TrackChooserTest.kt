@@ -37,12 +37,12 @@ class TrackChooserTest {
 
     @Test fun audioRowsShowLanguageDetailsAndTheCurrentTrack() {
         chooser.show(TrackChooser.State(TrackKind.AUDIO, playing = true, known = true,
-            tracks = listOf(english, japanese, truehd), delayMs = 0))
+            tracks = listOf(english, japanese, truehd), delayMs = null))
         assertEquals(View.VISIBLE, chooser.visibility)
         assertEquals("✓ English\nAC3 · 5.1 · Default", button("✓ English").text.toString())
         assertEquals("Japanese\nOriginal · AAC · Stereo", button("Japanese").text.toString())
         assertFalse(button("English\nTrueHD").isEnabled)
-        // Audio has no Off row and no delay controls.
+        // Media3 audio has no Off row or delay controls.
         assertTrue(texts().none { it.startsWith("Off") || it.startsWith("Delay") })
 
         button("Japanese").performClick()
@@ -95,7 +95,7 @@ class TrackChooserTest {
         val many = (1..7).map { MediaTrack(TrackKind.SUBTITLE, "$it", "eng", "Part $it", "ass") }
         chooser.show(TrackChooser.State(TrackKind.SUBTITLE, playing = true, known = true, tracks = many, delayMs = 0))
         // Header, then Off + 7 tracks in rows of three.
-        assertEquals(1 + 3, chooser.childCount)
+        assertEquals(1 + 3 + 3, chooser.childCount)
         assertEquals(8, views().filterIsInstance<Button>().count { it.text.contains("Off") || it.text.contains("Part") })
     }
 }

@@ -68,10 +68,23 @@ class PlaybackController(private val activity: Activity) {
             runCatching { client.segments(account, title.id) }.getOrDefault(emptyList()),
             runCatching { client.nextEpisode(account, title) }.getOrNull(),
             runCatching { client.chapters(account, title.id) }.getOrDefault(emptyList()),
+            runCatching { client.trickplay(account, title.id) }.getOrNull(),
         )
     }
 
-    internal data class Extras(val segments: List<Segment>, val next: Title?, val chapters: List<Chapter> = emptyList())
+    internal data class Extras(
+        val segments: List<Segment>, val next: Title?, val chapters: List<Chapter> = emptyList(),
+        val trickplay: Trickplay? = null,
+    )
+
+    /**
+     * Loads timeline and chapter stills for a library title, or null when the server has none.
+     * Nothing is requested until a still is wanted; lab clips never get one.
+     */
+    internal var previewLoader: (Account, Title, Extras) -> PreviewLoader? = { account, title, found ->
+        if (found.trickplay == null && found.chapters.none { it.image != null }) null
+        else PreviewLoader(ServerPreviews(account, title.id, found.trickplay))
+    }
 
     private val handler = Handler(Looper.getMainLooper())
     private var extrasFor: String? = null
@@ -80,6 +93,8 @@ class PlaybackController(private val activity: Activity) {
     /** Why Compatibility switched on by itself; shown on every start until it's turned off. */
     private var fallbackNotice: String? = null
     private var titleExtras = Extras(emptyList(), null)
+    /** Stills for the current library title's timeline and chapter list. */
+    private var previews: PreviewLoader? = null
     private var shownSegment: Segment? = null
     /** Seconds left before the next episode starts, or null when no countdown is running. */
     private var countdown: Int? = null
@@ -139,6 +154,7 @@ class PlaybackController(private val activity: Activity) {
     private lateinit var clipButton: Button
     private lateinit var media3Button: Button
     private lateinit var mpvButton: Button
+    private lateinit var fallbackButton: Button
     private lateinit var compatButton: Button
     private lateinit var playButton: Button
     private lateinit var speedButton: Button
@@ -165,13 +181,19 @@ class PlaybackController(private val activity: Activity) {
     private var tracks = TrackList()
     private var tracksKnown = false
     /** Whether the viewer's earlier choices were sent to the current engine yet. */
-    private var tracksRestored = false
+    private val restored = mutableSetOf<TrackKind>()
+    private val defaults = PlaybackDefaults(activity)
+    private var audioDelayMs = 0L
     /** Choices carry over restarts of the same source (another engine, surface or replay). */
     private var audioPick: TrackPick? = null
     private var subtitlePick: TrackPick? = null
     private var subtitleDelayMs = 0L
     private var trackSource: String? = null
-    private val chooser = TrackChooser(activity, ::pickTrack, ::shiftSubtitles, ::closeChooser)
+    internal var onCaptionStyle: (CaptionStyle) -> Unit = {}
+    private val chooser = TrackChooser(activity, ::pickTrack, ::shiftTrack, ::closeChooser) { style ->
+        onCaptionStyle(style)
+        (engine as? MpvEngine)?.applyCaptions(style)
+    }
     private val skips = SkipStore(activity)
     private val qualities = CompatQualityStore(activity)
     private lateinit var qualityButton: Button
@@ -295,6 +317,10 @@ class PlaybackController(private val activity: Activity) {
                     addView(inputs, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f))
                     media3Button = button("Media3") { start(false) }
                     mpvButton = button("mpv") { start(true) }
+                    fallbackButton = button("", 1.3f) {
+                        defaults.autoFallback = !defaults.autoFallback
+                        refreshButtons()
+                    }
                     compatButton = button("Compatibility", 1.4f) {
                         compat = !compat
                         start(mpvPreferred)
@@ -352,6 +378,12 @@ class PlaybackController(private val activity: Activity) {
                         showSkips()
                     }
                     qualityButton = button("", 1.6f) { changeQuality() }
+                    button("Buffer: ${defaults.buffer.label}", 1.2f) {
+                        defaults.buffer = defaults.buffer.next()
+                        text = "Buffer: ${defaults.buffer.label}"
+                        android.widget.Toast.makeText(activity, "Buffer applies on next playback",
+                            android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 }
                 skipRow.setPadding(0, dp(6), 0, 0)
                 showSkips()
@@ -403,6 +435,7 @@ class PlaybackController(private val activity: Activity) {
         if (extrasFor == title.id) return
         extrasFor = title.id
         titleExtras = Extras(emptyList(), null)
+        dropPreviews()
         if (built) refreshButtons()
         val provider = extras
         thread(name = "title-extras", isDaemon = true) {
@@ -414,6 +447,9 @@ class PlaybackController(private val activity: Activity) {
             activity.runOnUiThread {
                 if (found != null && !closed && extrasFor == title.id && selection?.title?.id == title.id) {
                     titleExtras = found
+                    previews = runCatching { previewLoader(account, title, found) }.getOrNull()
+                    if (previews != null) timeline.previews = scrubPreview
+                    if (chaptersOpen) showChapters()
                     refreshButtons()
                     // A title can end before its extras arrive.
                     if (ended) offerNext() else showPrompt()
@@ -489,6 +525,7 @@ class PlaybackController(private val activity: Activity) {
         selection = null
         extrasFor = null
         titleExtras = Extras(emptyList(), null)
+        dropPreviews()
         compat = false
         labStartMs = 0
         inputs.visibility = View.VISIBLE
@@ -507,6 +544,7 @@ class PlaybackController(private val activity: Activity) {
         stop()
         selection = null
         extrasFor = null
+        dropPreviews()
         titleExtras = Extras(emptyList(), null)
         compat = false
         decidedFor = null
@@ -552,7 +590,7 @@ class PlaybackController(private val activity: Activity) {
             openCompatibility(item, useMpv, target, current)
             return
         }
-        val check = decide
+        val check = decide.takeIf { defaults.autoFallback }
         if (item != null && check != null && compatibility != null && decidedFor != item.title.id) {
             decideThenStart(check, item, useMpv, current)
             return
@@ -608,7 +646,7 @@ class PlaybackController(private val activity: Activity) {
                 if (closed || current != generation || selection?.title?.id != item.title.id) return@runOnUiThread
                 opening = false
                 decidedFor = item.title.id
-                if (decision is PlaybackNegotiation.Decision.Convert) {
+                if (defaults.autoFallback && decision is PlaybackNegotiation.Decision.Convert) {
                     fellBackFor = item.title.id
                     compat = true
                     fallbackNotice = PlaybackUi.convertMessage(decision.video)
@@ -675,7 +713,7 @@ class PlaybackController(private val activity: Activity) {
         val name = engineName(useMpv)
         val update: (String) -> Unit = { if (current == generation) status.text = "$name · $it" }
         val captions: (List<Cue>) -> Unit = { if (current == generation) onSubtitle(it) }
-        hardwareOnly = item != null && !compat && compatibility != null && fellBackFor != item.title.id
+        hardwareOnly = defaults.autoFallback && item != null && !compat && compatibility != null && fellBackFor != item.title.id
         val player = createEngine(useMpv, update, captions, ::released)
         engine = player
         onAspect(ScreenLayout.BASE_ASPECT)
@@ -693,8 +731,9 @@ class PlaybackController(private val activity: Activity) {
             audioPick = null
             subtitlePick = null
             subtitleDelayMs = 0
+            audioDelayMs = 0
         }
-        tracksRestored = false
+        restored.clear()
         // Before the source loads, so it never starts at the engine's default level.
         player.setVolume(volume)
         if (item == null) {
@@ -712,6 +751,7 @@ class PlaybackController(private val activity: Activity) {
         }
         // After load: mpv applies properties to the player that the load creates.
         player.setSpeed(speed)
+        if (audioDelayMs != 0L && player.canDelayAudio) player.setAudioDelay(audioDelayMs)
         if (subtitleDelayMs != 0L && player.canDelaySubtitles) player.setSubtitleDelay(subtitleDelayMs)
         refreshChooser()
     }
@@ -743,7 +783,7 @@ class PlaybackController(private val activity: Activity) {
         running = false
         if (failureShown) return
         val item = selection
-        if (item != null && PlaybackUi.fallsBack(reason, compat, compatibility != null, fellBackFor == item.title.id)) {
+        if (item != null && defaults.autoFallback && PlaybackUi.fallsBack(reason, compat, compatibility != null, fellBackFor == item.title.id)) {
             // Once per title: the server converts it instead, from where the original stopped.
             failureShown = true
             val failing = generation
@@ -751,6 +791,11 @@ class PlaybackController(private val activity: Activity) {
                 // Stop, Back or another title since the failure cancels the switch. A cancelled
                 // switch doesn't count, so a later failure of this title can still fall back.
                 if (closed || generation != failing || selection?.title?.id != item.title.id || compat) return@post
+                if (!defaults.autoFallback) {
+                    failureShown = false
+                    failed(reason, useMpv)
+                    return@post
+                }
                 fellBackFor = item.title.id
                 compat = true
                 fallbackNotice = PlaybackUi.fallbackMessage(reason, useMpv)
@@ -848,6 +893,8 @@ class PlaybackController(private val activity: Activity) {
         chaptersButton.selected(chaptersOpen)
         compatButton.selected(compat)
         compatButton.text = if (compat) "Compatibility ✓" else "Compatibility"
+        fallbackButton.visibility = if (compat) View.GONE else compatButton.visibility
+        fallbackButton.text = if (defaults.autoFallback) "Auto fallback" else "Original only"
         // Only a converted stream has a quality to change; the original plays as it is.
         qualityButton.visibility = if (compat && compatButton.visibility == View.VISIBLE) View.VISIBLE else View.GONE
         qualityButton.text = "Converted: ${qualities.quality.label}"
@@ -861,9 +908,16 @@ class PlaybackController(private val activity: Activity) {
         tracks = list
         tracksKnown = true
         val active = engine
-        if (!tracksRestored && active != null && (list.audio.isNotEmpty() || list.subtitles.isNotEmpty())) {
-            tracksRestored = true
-            for ((kind, id) in TrackUi.restore(audioPick, subtitlePick, list)) {
+        if (active != null) {
+            // Audio and subtitles can arrive in separate track reports.
+            fun initial(kind: TrackKind, explicit: TrackPick?): TrackPick? {
+                val candidates = list.of(kind)
+                if (candidates.isEmpty() || !restored.add(kind)) return null
+                return explicit ?: defaults.match(kind, candidates)
+            }
+            val audio = initial(TrackKind.AUDIO, audioPick)
+            val subs = initial(TrackKind.SUBTITLE, subtitlePick)
+            for ((kind, id) in TrackUi.restore(audio, subs, list)) {
                 tracks = TrackUi.withSelection(tracks, kind, id)
                 active.selectTrack(kind, id)
             }
@@ -887,9 +941,19 @@ class PlaybackController(private val activity: Activity) {
         refreshChooser()
     }
 
-    private fun shiftSubtitles(deltaMs: Long) {
-        subtitleDelayMs = TrackUi.stepDelay(subtitleDelayMs, deltaMs)
-        engine?.takeIf { it.canDelaySubtitles }?.setSubtitleDelay(subtitleDelayMs)
+    private fun shiftTrack(deltaMs: Long) {
+        val active = engine ?: return
+        when (chooser.state?.kind) {
+            TrackKind.AUDIO -> if (active.canDelayAudio) {
+                audioDelayMs = TrackUi.stepDelay(audioDelayMs, deltaMs)
+                active.setAudioDelay(audioDelayMs)
+            }
+            TrackKind.SUBTITLE -> if (active.canDelaySubtitles) {
+                subtitleDelayMs = TrackUi.stepDelay(subtitleDelayMs, deltaMs)
+                active.setSubtitleDelay(subtitleDelayMs)
+            }
+            null -> return
+        }
         refreshChooser()
     }
 
@@ -943,10 +1007,14 @@ class PlaybackController(private val activity: Activity) {
     }
 
     private fun showChapters() {
+        previews?.cancel(PreviewLoader.Channel.LIST)
         chapterList.removeAllViews()
         val chapters = titleExtras.chapters
         val current = ChapterUi.current(chapters, lastPositionMs)
         shownChapter = current
+        val loader = previews
+        // Stills keep every row aligned; a chapter without one keeps an empty frame.
+        val stills = loader != null && chapters.any { it.image != null }
         chapters.forEachIndexed { index, chapter ->
             chapterList.addView(Button(activity).apply {
                 theatreButton()
@@ -958,11 +1026,23 @@ class PlaybackController(private val activity: Activity) {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                setPadding(dp(24), 0, dp(24), 0)
+                setPadding(dp(if (stills) 12 else 24), 0, dp(24), 0)
                 text = ChapterUi.label(chapter, index)
                 setOnClickListener {
                     scrub(chapter.startMs)
                     closeChapters()
+                }
+                if (stills) {
+                    val frame = StillDrawable(dp(8).toFloat()).apply { setBounds(0, 0, dp(STILL_W_DP), dp(STILL_H_DP)) }
+                    setCompoundDrawablesRelative(frame, null, null, null)
+                    compoundDrawablePadding = dp(16)
+                    val image = chapter.image
+                    if (image != null && loader != null) {
+                        loader.load(PreviewFrame.ChapterStill(image), PreviewLoader.Channel.LIST) { still ->
+                            frame.still = still
+                            invalidate()
+                        }
+                    }
                 }
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(72)))
         }
@@ -982,12 +1062,36 @@ class PlaybackController(private val activity: Activity) {
     }
 
     private fun closeChapters() {
+        previews?.cancel(PreviewLoader.Channel.LIST)
         chaptersOpen = false
         chapterList.removeAllViews()
         chapterList.visibility = View.GONE
         status.visibility = if (compact) View.GONE else View.VISIBLE
         chaptersButton.backgroundTintList = theatreTint(IDLE)
         panel.post { panel.smoothScrollTo(0, 0) }
+    }
+
+    /** Stops loading stills for the previous title; answers still on their way are dropped. */
+    private fun dropPreviews() {
+        previews?.close()
+        previews = null
+        if (built) timeline.previews = null
+    }
+
+    /** The timeline's drag preview, from the current title's stills and chapter names. */
+    private val scrubPreview = object : ScrubPreview {
+        override fun still(positionMs: Long, show: (android.graphics.Bitmap?) -> Unit) {
+            val loader = previews ?: return show(null)
+            val frame = PreviewFrames.at(positionMs, titleExtras.chapters, titleExtras.trickplay) ?: return show(null)
+            loader.load(frame, PreviewLoader.Channel.SCRUB, show)
+        }
+
+        override fun caption(positionMs: Long): String? =
+            titleExtras.chapters.getOrNull(ChapterUi.current(titleExtras.chapters, positionMs))?.name
+
+        override fun cancel() {
+            previews?.cancel(PreviewLoader.Channel.SCRUB)
+        }
     }
 
     private fun toggleChooser(kind: TrackKind) {
@@ -1019,7 +1123,10 @@ class PlaybackController(private val activity: Activity) {
             playing = active != null,
             known = tracksKnown,
             tracks = tracks.of(kind),
-            delayMs = subtitleDelayMs.takeIf { active?.canDelaySubtitles == true },
+            delayMs = when (kind) {
+                TrackKind.AUDIO -> audioDelayMs.takeIf { active?.canDelayAudio == true }
+                TrackKind.SUBTITLE -> subtitleDelayMs.takeIf { active?.canDelaySubtitles == true }
+            },
         ))
         // Diagnostics give way to the list while it is open; the notice stays.
         status.visibility = View.GONE
@@ -1080,6 +1187,7 @@ class PlaybackController(private val activity: Activity) {
     fun close() = activity.runOnUiThread {
         closed = true
         stop()
+        dropPreviews()
     }
 
     private companion object {
@@ -1088,6 +1196,9 @@ class PlaybackController(private val activity: Activity) {
         const val ICON_DP = 84
         const val SKIP_DP = 92
         const val PLAY_DP = 112
+        /** A chapter still in the list, 16:9 within its 72 dp row. */
+        const val STILL_W_DP = 96
+        const val STILL_H_DP = 54
     }
 }
 
