@@ -216,7 +216,7 @@ internal object CinemaRoom {
     /** How bright a lamp on [circuit] glows at house level [t] (0..1). */
     fun circuitLevel(circuit: Circuit, t: Float): Float = when (circuit) {
         Circuit.HOUSE -> 0.06f + 0.94f * sqrt(t)
-        Circuit.STARS -> 0.3f + 0.5f * t
+        Circuit.STARS -> 0.45f + 0.55f * t
         Circuit.SAFETY -> 1f
         Circuit.BOOTH -> 0.45f + 0.25f * t
     }
@@ -454,14 +454,14 @@ internal object CinemaRoom {
                 val id = "${tag(side)}.$i"
                 val face = 0.035f
                 onSide(side, "glow $id.0", zc - 0.45f, zc + 0.45f, max(panelBottom, lampY - 0.3f), min(panelTop, lampY + 1.0f),
-                    face + 0.003f, Matte(DAMASK, boost = 0.35f))
+                    face + 0.003f, Matte(DAMASK, boost = 0.3f))
                 onSide(side, "glow $id.1", zc - 0.22f, zc + 0.22f, max(panelBottom, lampY - 0.12f), min(panelTop, lampY + 0.6f),
-                    face + 0.006f, Matte(DAMASK, boost = 0.9f))
-                onSide(side, "sconce plate $id", zc - 0.07f, zc + 0.07f, lampY - 0.3f, lampY + 0.1f, face + 0.03f, Matte(BRASS))
+                    face + 0.006f, Matte(DAMASK, boost = 0.75f))
+                onSide(side, "sconce plate $id", zc - 0.09f, zc + 0.09f, lampY - 0.4f, lampY + 0.12f, face + 0.03f, Matte(BRASS))
                 for (tier in 0..2) {
-                    val half = 0.04f + 0.035f * tier
-                    val y = lampY - 0.2f + tier * 0.07f
-                    onSide(side, "sconce $id.$tier", zc - half, zc + half, y, y + 0.07f, face + 0.08f + 0.04f * tier,
+                    val half = 0.05f + 0.045f * tier
+                    val y = lampY - 0.27f + tier * 0.09f
+                    onSide(side, "sconce $id.$tier", zc - half, zc + half, y, y + 0.09f, face + 0.08f + 0.04f * tier,
                         Glow(AMBER * (0.7f + 0.15f * tier), Circuit.HOUSE))
                 }
                 light(P3(side * (w - 0.25f), lampY, zc), strength = 0.8f, reach = 0.8f)
@@ -506,7 +506,7 @@ internal object CinemaRoom {
             val (u, v, k) = star
             val sx = u * (fx - 0.3f)
             val sz = mz + v * ((fz1 - fz0) / 2 - 0.3f)
-            overhead("star $i", sx - 0.025f, sx + 0.025f, sz - 0.025f, sz + 0.025f, 0.02f, Glow(STAR * k, Circuit.STARS))
+            overhead("star $i", sx - 0.04f, sx + 0.04f, sz - 0.04f, sz + 0.04f, 0.02f, Glow(STAR * k, Circuit.STARS))
         }
 
         // --- Loge ---
