@@ -114,6 +114,7 @@ class PlaybackController(private val activity: Activity) {
     private var engine: Engine? = null
     private var stream: Closeable? = null
     private var screen: Surface? = null
+    internal val videoSurface get() = screen
     private var closed = false
     private var releasing = false
     private var pendingStart: Boolean? = null

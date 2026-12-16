@@ -31,6 +31,7 @@ internal class CinemaStage<T>(
     private val warn: (String, Throwable) -> Unit = { _, _ -> },
 ) {
     private var parts = LinkedHashMap<String, Placed<T>>()
+    private var tint: ScreenLight? = null
     private var built: List<CinemaPart>? = null
 
     private class Placed<T>(val handle: T, var part: CinemaPart)
@@ -59,6 +60,26 @@ internal class CinemaStage<T>(
         }
     }
 
+    /** Repaint only the surfaces reached by the screen, always from their house-light colours. */
+    fun illuminate(light: ScreenLight?): Boolean {
+        tint = light
+        val base = built ?: return true
+        return try {
+            for (part in base) {
+                val next = light?.tint(part) ?: part
+                val live = parts.getValue(part.name)
+                if (next == live.part) continue
+                update(live.handle, live.part, next)
+                live.part = next
+            }
+            true
+        } catch (e: RuntimeException) {
+            fail(e)
+        } catch (e: LinkageError) {
+            fail(e)
+        }
+    }
+
     fun hide() = clear()
 
     /** Allow another attempt after a failure, for when the viewer picks the cinema again. */
@@ -70,7 +91,8 @@ internal class CinemaStage<T>(
         val old = parts
         val next = LinkedHashMap<String, Placed<T>>(wanted.size * 2)
         try {
-            for (part in wanted) {
+            for (base in wanted) {
+                val part = tint?.tint(base) ?: base
                 check(part.name !in next) { "Duplicate cinema part: ${part.name}" }
                 val placed = old.remove(part.name)
                 if (placed == null) {
@@ -105,6 +127,7 @@ internal class CinemaStage<T>(
     private fun clear() {
         for (placed in parts.values) remove(placed.handle)
         parts = LinkedHashMap()
+        tint = null
         built = null
     }
 
