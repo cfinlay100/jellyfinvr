@@ -114,6 +114,7 @@ class PlaybackController(private val activity: Activity) {
     private var engine: Engine? = null
     private var stream: Closeable? = null
     private var screen: Surface? = null
+    internal val videoSurface get() = screen
     private var closed = false
     private var releasing = false
     private var pendingStart: Boolean? = null
@@ -124,7 +125,26 @@ class PlaybackController(private val activity: Activity) {
     private data class Selection(val account: Account, val title: Title, val startMs: Long)
     private var selection: Selection? = null
     private var mpvPreferred = false
+    var onFrameRate: (Float) -> Unit = {}
+    private var fps = 0f
+    private var path = ServerPath.COMPATIBILITY
+    private lateinit var paths: LinearLayout
+    private lateinit var remux: Button
+    private lateinit var audioOnly: Button
+    private lateinit var external: Button
+    private var downloads: ExternalSubtitles? = null
+    private var sidecars = emptyList<SubtitleFile>()
+    private var attached = false
+    private var loadingSubs = false
+    private val retired = mutableListOf<Closeable>()
+    internal var copyStream: (Account, String, ServerPath) -> Pair<Closeable,String> = { account, id, mode ->
+        CompatibilityStream(account, id, path = mode).let { it to it.url }
+    }
     private var compat = false
+        set(value) {
+            field = value
+            if (!value) path = ServerPath.COMPATIBILITY
+        }
     private var speed = 1f
     private var ended = false
     private var failureShown = false
@@ -322,7 +342,8 @@ class PlaybackController(private val activity: Activity) {
                         refreshButtons()
                     }
                     compatButton = button("Compatibility", 1.4f) {
-                        compat = !compat
+                        compat = !compat || path != ServerPath.COMPATIBILITY
+                        path = ServerPath.COMPATIBILITY
                         start(mpvPreferred)
                     }
                 }
@@ -387,6 +408,11 @@ class PlaybackController(private val activity: Activity) {
                 }
                 skipRow.setPadding(0, dp(6), 0, 0)
                 showSkips()
+                paths = row {
+                    remux = button("Remux") { copyPath(ServerPath.REMUX) }
+                    audioOnly = button("Convert audio") { copyPath(ServerPath.AUDIO_ONLY) }
+                    external = button("Load external subtitles", 1.6f) { externalTracks() }
+                }
                 addView(chooser)
                 chapterList = LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
@@ -414,6 +440,7 @@ class PlaybackController(private val activity: Activity) {
         sources.visibility = if (enabled) View.GONE else View.VISIBLE
         options.visibility = sources.visibility
         skipRow.visibility = sources.visibility
+        if (built) refreshButtons()
         status.visibility = if (enabled || chooser.state != null) View.GONE else View.VISIBLE
         if (enabled) panel.scrollTo(0, 0)
     }
@@ -421,6 +448,7 @@ class PlaybackController(private val activity: Activity) {
     fun openTitle(account: Account, title: Title, resume: Boolean) {
         controls()
         stop()
+        clearExternal()
         selection = Selection(account, title, if (resume) title.resumeMs else 0)
         compat = false
         fellBackFor = null
@@ -522,6 +550,7 @@ class PlaybackController(private val activity: Activity) {
     fun lab(demo: Boolean) {
         controls()
         stop()
+        clearExternal()
         selection = null
         extrasFor = null
         titleExtras = Extras(emptyList(), null)
@@ -542,6 +571,7 @@ class PlaybackController(private val activity: Activity) {
 
     fun back() {
         stop()
+        clearExternal()
         selection = null
         extrasFor = null
         dropPreviews()
@@ -665,6 +695,7 @@ class PlaybackController(private val activity: Activity) {
 
     /** The factory may talk to the server, so it runs off the main thread; stale results are closed. */
     private fun openCompatibility(item: Selection, useMpv: Boolean, target: Surface, current: Int) {
+        val requested = path
         val factory = compatibility
         if (factory == null) {
             compat = false
@@ -678,7 +709,8 @@ class PlaybackController(private val activity: Activity) {
         thread(name = "compatibility-open", isDaemon = true) {
             val quality = qualities.quality
             val opened = try {
-                factory(item.account, item.title.id, quality)
+                if (requested == ServerPath.COMPATIBILITY) factory(item.account, item.title.id, quality)
+                else copyStream(item.account, item.title.id, requested)
             } catch (_: Exception) {
                 null
             }
@@ -713,13 +745,23 @@ class PlaybackController(private val activity: Activity) {
         val name = engineName(useMpv)
         val update: (String) -> Unit = { if (current == generation) status.text = "$name · $it" }
         val captions: (List<Cue>) -> Unit = { if (current == generation) onSubtitle(it) }
-        hardwareOnly = defaults.autoFallback && item != null && !compat && compatibility != null && fellBackFor != item.title.id
+        hardwareOnly = item != null && compatibility != null && when {
+            compat -> path != ServerPath.COMPATIBILITY
+            else -> defaults.autoFallback && fellBackFor != item.title.id
+        }
         val player = createEngine(useMpv, update, captions, ::released)
         engine = player
         onAspect(ScreenLayout.BASE_ASPECT)
         player.onAspect = { ratio ->
             if (current == generation && ratio.isFinite() && ratio > 0f) onAspect(ratio)
         }
+        player.onFrameRate = { rate ->
+            if (current == generation) {
+                fps = rate
+                onFrameRate(rate * speed)
+            }
+        }
+        if (attached) player.attachSubtitles(sidecars)
         player.onTime = { position, duration, paused -> if (current == generation) showTime(position, duration, paused) }
         player.onEnded = { if (current == generation) finished() }
         player.onFailed = { reason -> if (current == generation) failed(reason, useMpv) }
@@ -741,7 +783,11 @@ class PlaybackController(private val activity: Activity) {
             labStartMs = 0
             if (from > 0) player.playFrom(source, target, from, null) else player.play(source, target)
         } else {
-            val method = if (compat) ProgressReporter.PlayMethod.TRANSCODE else ProgressReporter.PlayMethod.DIRECT_PLAY
+            val method = when {
+                !compat -> ProgressReporter.PlayMethod.DIRECT_PLAY
+                path == ServerPath.REMUX -> ProgressReporter.PlayMethod.DIRECT_STREAM
+                else -> ProgressReporter.PlayMethod.TRANSCODE
+            }
             val reports = ProgressReporter(item.account, item.title.id, {
                 activity.runOnUiThread { if (!closed && engine == null) onReported() }
             }, method)
@@ -757,7 +803,11 @@ class PlaybackController(private val activity: Activity) {
     }
 
     private fun engineName(useMpv: Boolean) =
-        (if (useMpv) "mpv" else "Media3") + if (selection != null && compat) " (compatibility)" else ""
+        (if (useMpv) "mpv" else "Media3") + if (!compat) "" else when (path) {
+            ServerPath.COMPATIBILITY -> " (compatibility)"
+            ServerPath.REMUX -> " (remux)"
+            ServerPath.AUDIO_ONLY -> " (copy video / AAC stereo)"
+        }
 
     private fun showTime(positionMs: Long, durationMs: Long, paused: Boolean) {
         lastPositionMs = positionMs
@@ -812,7 +862,8 @@ class PlaybackController(private val activity: Activity) {
         }
         failureShown = true
         playButton.show(Glyph.PLAY)
-        showNotice(PlaybackUi.failureMessage(reason, useMpv, compat,
+        val refusal = (stream as? CompatibilityStream)?.refusal
+        showNotice(refusal?.let { "${it.message}. Try Compatibility." } ?: PlaybackUi.failureMessage(reason, useMpv, compat,
             library = selection != null, compatibilityAvailable = compatibility != null))
     }
 
@@ -880,6 +931,7 @@ class PlaybackController(private val activity: Activity) {
         speedButton.text = PlaybackUi.speedLabel(speed)
         reporter?.speed = speed
         engine?.setSpeed(speed)
+        if (fps > 0) onFrameRate(fps * speed)
     }
 
     private fun refreshButtons() {
@@ -891,12 +943,23 @@ class PlaybackController(private val activity: Activity) {
         chaptersButton.visibility = if (chapters) View.VISIBLE else View.GONE
         if (!chapters && chaptersOpen) closeChapters()
         chaptersButton.selected(chaptersOpen)
-        compatButton.selected(compat)
-        compatButton.text = if (compat) "Compatibility ✓" else "Compatibility"
+        paths.visibility = if (compact || selection == null) View.GONE else View.VISIBLE
+        remux.selected(compat && path == ServerPath.REMUX)
+        audioOnly.selected(compat && path == ServerPath.AUDIO_ONLY)
+        external.isEnabled = !loadingSubs
+        external.text = when {
+            loadingSubs -> "Loading subtitles…"
+            attached -> "Unload subtitles"
+            sidecars.isNotEmpty() -> "Add ${sidecars.size} & play"
+            else -> "Load external subtitles"
+        }
+        val converting = compat && path == ServerPath.COMPATIBILITY
+        compatButton.selected(converting)
+        compatButton.text = if (converting) "Compatibility ✓" else "Compatibility"
         fallbackButton.visibility = if (compat) View.GONE else compatButton.visibility
         fallbackButton.text = if (defaults.autoFallback) "Auto fallback" else "Original only"
         // Only a converted stream has a quality to change; the original plays as it is.
-        qualityButton.visibility = if (compat && compatButton.visibility == View.VISIBLE) View.VISIBLE else View.GONE
+        qualityButton.visibility = if (converting && compatButton.visibility == View.VISIBLE) View.VISIBLE else View.GONE
         qualityButton.text = "Converted: ${qualities.quality.label}"
         speedButton.text = PlaybackUi.speedLabel(speed)
         val open = chooser.state?.kind
@@ -1133,12 +1196,60 @@ class PlaybackController(private val activity: Activity) {
         refreshButtons()
     }
 
+    private fun copyPath(mode: ServerPath) {
+        compat = !compat || path != mode
+        if (compat) path = mode else decidedFor = selection?.title?.id
+        start(mpvPreferred)
+    }
+
+    private fun externalTracks() {
+        val item = selection ?: return
+        if (sidecars.isNotEmpty()) {
+            attached = !attached
+            if (engine != null) start(mpvPreferred) else refreshButtons()
+            return
+        }
+        if (loadingSubs) return
+        val job = ExternalSubtitles(activity.cacheDir)
+        downloads = job
+        loadingSubs = true
+        refreshButtons()
+        thread(name = "subtitle-load", isDaemon = true) {
+            val files = runCatching {
+                val a = item.account
+                job.load(JellyfinClient(a.server, a.deviceId), a, item.title.id)
+            }.getOrDefault(emptyList())
+            activity.runOnUiThread {
+                if (downloads !== job) return@runOnUiThread
+                loadingSubs = false
+                sidecars = files
+                if (files.isEmpty()) {
+                    clearExternal()
+                    showNotice("No external text subtitles available.")
+                }
+                refreshButtons()
+            }
+        }
+    }
+
+    private fun clearExternal() {
+        downloads?.let { if (releasing) retired.add(it) else closeQuietly(it) }
+        downloads = null
+        sidecars = emptyList()
+        attached = false
+        loadingSubs = false
+    }
+
     private fun released() {
+        retired.forEach(::closeQuietly)
+        retired.clear()
         releasing = false
         pendingStart?.let { start(it) }
     }
 
     private fun stop() {
+        fps = 0f
+        onFrameRate(0f)
         running = false
         pendingStart = null
         opening = false
@@ -1187,6 +1298,7 @@ class PlaybackController(private val activity: Activity) {
     fun close() = activity.runOnUiThread {
         closed = true
         stop()
+        clearExternal()
         dropPreviews()
     }
 

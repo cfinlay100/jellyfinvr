@@ -59,6 +59,7 @@ class QuestActivity : AppSystemActivity() {
   // Lazy: panel registration happens inside super.onCreate, before onCreate's body runs.
   private val playback: PlaybackController by lazy {
     PlaybackController(this).also { controller ->
+      controller.onFrameRate = ::matchRefresh
       controller.onReported = { if (!watching) home?.refresh() }
       controller.onAspect = { ratio ->
         sourceAspect = ratio
@@ -107,6 +108,17 @@ class QuestActivity : AppSystemActivity() {
   private var lights: HouseLights? = null
   private var roomNote: TextView? = null
   private var brightness = 65
+  private var spill = 0
+  private var spillSlider: HouseLights? = null
+  private var lightUnavailable = false
+  private val sampler by lazy {
+    ScreenLightSampler(
+        { playback.running && sceneReady && wasFocused },
+        { playback.videoSurface },
+        { aspectChoice.crop(sourceAspect, cropZoom) },
+        { if (!cinema.illuminate(it) && sceneReady) applyEnvironment() },
+        { lightUnavailable = true; updateLabels() })
+  }
   /** Degrees the picture wraps through; see [ScreenCurve]. Flat unless the viewer curves it. */
   private var curve = ScreenCurve.FLAT
   private val screenShape = CurvedPanel(SCREEN_WIDTH, SCREEN_HEIGHT)
@@ -151,12 +163,16 @@ class QuestActivity : AppSystemActivity() {
 
   override fun onCreate(savedInstanceState: android.os.Bundle?) {
     super.onCreate(savedInstanceState)
+    kotlin.concurrent.thread(name = "subtitle-cleanup", isDaemon = true) {
+      runCatching { ExternalSubtitles.sweep(cacheDir) }
+    }
     displayLayout = ScreenLayout(
         size = prefs.getFloat("size", ScreenLayout.DEFAULT_SIZE),
         distance = prefs.getFloat("distance", SCREEN_DISTANCE),
         elevation = prefs.getFloat("elevation", 0f),
         subtitleOffset = prefs.getFloat("subtitleOffset", ScreenLayout.DEFAULT_SUBTITLE_OFFSET),
     ).clamped()
+    spill = prefs.getInt("screenLight", 0).coerceIn(0, 100)
     brightness = prefs.getInt("houseLights", 65).coerceIn(0, 100)
     customAspect = AspectChoice.CUSTOM.applied(sourceAspect,
         prefs.getFloat(AspectChoice.CUSTOM_PREF, ScreenLayout.BASE_ASPECT))
@@ -347,6 +363,7 @@ class QuestActivity : AppSystemActivity() {
     super.onSessionStateChanged(state)
     val lostFocus = wasFocused && state != SessionState.FOCUSED
     wasFocused = state == SessionState.FOCUSED
+    matchRefresh(movieRate)
     if (wasFocused) {
       // Coming back from the system menu: make sure the chosen surroundings are still applied.
       if (sceneReady) applyEnvironment()
@@ -356,13 +373,35 @@ class QuestActivity : AppSystemActivity() {
     }
   }
 
+  private var originalRate: Float? = null
+  private var movieRate = 0f
+
+  private fun matchRefresh(fps: Float) {
+    movieRate = fps
+    if (!sceneReady) return
+    runCatching {
+      if (fps <= 0f || !wasFocused) {
+        originalRate?.let { scene.setPreferredDisplayRate(it) }
+        originalRate = null
+      } else {
+        val current = scene.getConfirmedFrameRate().takeIf { it.isFinite() && it > 0f } ?: return
+        val preferred = FrameRates.bestRefreshRate(fps, listOf(72f,80f,90f,120f), current) ?: return
+        if (preferred != current && scene.setPreferredDisplayRate(preferred) && originalRate == null) {
+          originalRate = current
+        }
+      }
+    }
+  }
+
   override fun onSpatialShutdown() {
+    matchRefresh(0f)
     sceneReady = false
     deck?.exit()
     ui.removeCallbacks(disarmSave)
     videoPanel = null
     screenShape.detach()
     subtitleShape.detach()
+    sampler.close()
     cinema.hide()
     home?.close()
     playback.surface(null)
@@ -529,6 +568,14 @@ class QuestActivity : AppSystemActivity() {
       }
     }
     room.addView(lights)
+    spillSlider = HouseLights(ctx, spill, "Screen light") { level ->
+      spill = level
+      lightUnavailable = false
+      prefs.edit().putInt("screenLight", level).apply()
+      if (environment.cinema && watching) sampler.set(spill)
+      updateLabels()
+    }
+    room.addView(spillSlider)
     roomNote = TextView(ctx).apply {
       textSize = 21f
       setTextColor(Color.WHITE)
@@ -672,6 +719,8 @@ class QuestActivity : AppSystemActivity() {
     scene.enablePassthrough(plan.passthrough)
     val changedAnchor = environment.cinema != plan.cinema
     environment = plan
+    if (!plan.cinema) lightUnavailable = false
+    sampler.set(if (plan.cinema && watching) spill else 0)
     if (changedAnchor) {
       setGrabbing(false)
       layoutScene()
@@ -761,9 +810,11 @@ class QuestActivity : AppSystemActivity() {
       val idle = theatreTint(BUTTON_TINT)
       val current = environment.shown
       lights?.visibility = if (environment.cinema) View.VISIBLE else View.GONE
+      spillSlider?.visibility = if (environment.cinema) View.VISIBLE else View.GONE
       roomNote?.text = when {
+        environment.cinema && lightUnavailable -> "Screen light unavailable. Set it to zero and raise it to retry."
         watching && surroundings == Surroundings.CINEMA && !environment.cinema -> "Cinema unavailable. Select Cinema to retry."
-        environment.cinema -> "Adjust the auditorium lighting without changing picture brightness."
+        environment.cinema -> "Screen light follows the movie colours. Set to 0% to turn it off."
         else -> "Choose Cinema to adjust the house lights."
       }
       customLabel?.text = String.format(java.util.Locale.ROOT, "Custom %.2f:1", customAspect)

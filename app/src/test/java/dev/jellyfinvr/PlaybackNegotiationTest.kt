@@ -61,6 +61,118 @@ class PlaybackNegotiationTest {
         }
     }
 
+    @Test fun copyPathsAskForUnlimitedVideoInFmp4WithoutSubtitles() {
+        for (path in listOf(ServerPath.REMUX, ServerPath.AUDIO_ONLY)) {
+            val body = PlaybackNegotiation.request("user", CompatQuality.LOW, path)
+            assertFalse(body.getBoolean("EnableDirectPlay"))
+            assertFalse(body.getBoolean("EnableDirectStream"))
+            assertTrue(body.getBoolean("AllowVideoStreamCopy"))
+            assertEquals(-1, body.getInt("SubtitleStreamIndex"))
+            assertEquals(1_000_000_000, body.getInt("MaxStreamingBitrate"))
+            val profile = body.getJSONObject("DeviceProfile")
+            assertEquals(0, profile.getJSONArray("DirectPlayProfiles").length())
+            assertEquals("External", profile.getJSONArray("SubtitleProfiles").getJSONObject(0).getString("Method"))
+            val hls = profile.getJSONArray("TranscodingProfiles").getJSONObject(0)
+            assertEquals("hls", hls.getString("Protocol"))
+            assertEquals("mp4", hls.getString("Container"))
+            assertEquals("h264,hevc,av1,vp9", hls.getString("VideoCodec"))
+            // Jellyfin answers 400 to codec lists over 40 characters.
+            assertTrue(hls.getString("AudioCodec").length <= 40)
+            // The quality ceiling only applies to a conversion; nothing may limit the copied video.
+            val codecs = profile.getJSONArray("CodecProfiles")
+            assertTrue((0 until codecs.length()).none { codecs.getJSONObject(it).getString("Type") == "Video" })
+            assertFalse(body.toString().contains("\"854\""))
+        }
+        val remux = PlaybackNegotiation.request("user", path = ServerPath.REMUX).getJSONObject("DeviceProfile")
+        assertEquals("aac,mp3,ac3,eac3,flac,opus,alac", remux.getJSONArray("TranscodingProfiles").getJSONObject(0).getString("AudioCodec"))
+        assertEquals(0, remux.getJSONArray("CodecProfiles").length())
+        val audio = PlaybackNegotiation.request("user", path = ServerPath.AUDIO_ONLY).getJSONObject("DeviceProfile")
+        val hls = audio.getJSONArray("TranscodingProfiles").getJSONObject(0)
+        assertEquals("aac", hls.getString("AudioCodec"))
+        assertEquals("2", hls.getString("MaxAudioChannels"))
+        assertTrue(audio.getJSONArray("CodecProfiles").toString().contains("AudioChannels"))
+        // Compatibility is unchanged by default.
+        assertEquals(PlaybackNegotiation.request("user").toString(),
+            PlaybackNegotiation.request("user", CompatQuality.DEFAULT, ServerPath.COMPATIBILITY).toString())
+    }
+
+    private fun copyAnswer(video: String?, audio: String?, reasons: String = "AudioCodecNotSupported,DirectPlayError"): JSONObject {
+        val streams = JSONArray()
+        video?.let { streams.put(JSONObject().put("Type", "Video").put("Codec", it).put("Index", 0)) }
+        audio?.let { streams.put(JSONObject().put("Type", "Audio").put("Codec", "aac").put("Index", 1))
+            .put(JSONObject().put("Type", "Audio").put("Codec", it).put("Index", 2)) }
+        val url = "/videos/$item/master.m3u8?DeviceId=d&VideoCodec=h264,hevc&AudioStreamIndex=2&VideoBitrate=999808000" +
+            "&MaxFramerate=10&maxwidth=1&AudioBitrate=192000&hevc-level=150&ApiKey=TOKEN&TranscodeReasons=$reasons"
+        return JSONObject().put("PlaySessionId", "p").put("MediaSources", JSONArray().put(
+            JSONObject().put("TranscodingUrl", url).put("MediaStreams", streams)))
+    }
+
+    @Test fun copySessionDropsEncodeLimitsAndRemembersCodecs() {
+        val session = PlaybackNegotiation.session(copyAnswer("HEVC", "ac3"), base, item, ServerPath.REMUX)
+        assertEquals("https://media.example/jf/videos/$item/master.m3u8?DeviceId=d&VideoCodec=h264,hevc&AudioStreamIndex=2" +
+            "&AudioBitrate=192000&hevc-level=150&TranscodeReasons=AudioCodecNotSupported,DirectPlayError", session.master.toString())
+        assertEquals(ServerPath.REMUX, session.path)
+        assertEquals("hevc", session.video)
+        assertEquals("ac3", session.audio)
+        // Compatibility keeps every limit: it is meant to convert.
+        val converted = PlaybackNegotiation.session(copyAnswer("hevc", "ac3"), base, item)
+        assertEquals("999808000", converted.master.queryParameter("VideoBitrate"))
+        assertEquals(ServerPath.COMPATIBILITY, converted.path)
+        // Audio-only titles have no video to encode.
+        assertNull(PlaybackNegotiation.session(copyAnswer(null, "mp3"), base, item, ServerPath.REMUX).video)
+    }
+
+    @Test fun copySessionRefusesWhatTheServerWouldConvert() {
+        fun refusal(answer: JSONObject, path: ServerPath) =
+            assertThrows(PathRefused::class.java) { PlaybackNegotiation.session(answer, base, item, path) }.reason
+        for (path in listOf(ServerPath.REMUX, ServerPath.AUDIO_ONLY)) {
+            assertEquals(Refusal.VIDEO, refusal(copyAnswer("mpeg4", "aac"), path))
+            assertEquals(Refusal.VIDEO, refusal(copyAnswer("vc1", "aac"), path))
+            assertEquals(Refusal.VIDEO, refusal(copyAnswer("", "aac"), path))
+            for (reason in listOf("VideoCodecNotSupported", "VideoRangeTypeNotSupported", "InterlacedVideoNotSupported",
+                    "SubtitleCodecNotSupported", "RefFramesNotSupported")) {
+                assertEquals(reason, Refusal.VIDEO, refusal(copyAnswer("h264", "aac", "ContainerNotSupported,$reason"), path))
+            }
+        }
+        // The chosen track (index 2), not the first, decides whether Remux can copy the audio.
+        assertEquals(Refusal.AUDIO, refusal(copyAnswer("h264", "dts"), ServerPath.REMUX))
+        assertEquals(Refusal.AUDIO, refusal(copyAnswer("hevc", "truehd"), ServerPath.REMUX))
+        PlaybackNegotiation.session(copyAnswer("hevc", "dts"), base, item, ServerPath.AUDIO_ONLY)
+        // A video encode is never refused for the path that exists to convert.
+        PlaybackNegotiation.session(copyAnswer("mpeg4", "dts", "VideoCodecNotSupported"), base, item)
+    }
+
+    @Test fun transcodingReportIsReadForThisDeviceAndCopyContainerOnly() {
+        fun session(device: String, info: JSONObject?) = JSONObject().put("DeviceId", device).apply { info?.let { put("TranscodingInfo", it) } }
+        fun info(container: String, video: Boolean, audio: Boolean) = JSONObject().put("Container", container)
+            .put("IsVideoDirect", video).put("IsAudioDirect", audio).put("VideoCodec", "hevc").put("AudioCodec", "aac")
+        val sessions = JSONArray()
+            .put(session("other", info("mp4", true, true)))
+            .put(session("quest", null))
+            .put(session("quest", info("ts", false, false)))
+            .put(session("quest", info("mp4", true, false)))
+        assertEquals(PlaybackNegotiation.Transcoding(true, false, "mp4", "hevc", "aac"),
+            PlaybackNegotiation.transcoding(sessions, "quest"))
+        assertNull(PlaybackNegotiation.transcoding(sessions, "missing"))
+        assertNull(PlaybackNegotiation.transcoding(JSONArray().put(session("quest", info("ts", true, true))), "quest"))
+        assertNull(PlaybackNegotiation.transcoding(JSONArray().put(session("quest", JSONObject().put("Container", "mp4"))), "quest"))
+    }
+
+    @Test fun verifyRefusesAnyVideoEncodeAndRemuxAudioConversion() {
+        val copied = PlaybackNegotiation.Transcoding(true, true, "mp4", "hevc", "ac3")
+        val audioConverted = copied.copy(audioDirect = false, audioCodec = "aac")
+        val encoded = copied.copy(videoDirect = false, videoCodec = "h264")
+        assertNull(PlaybackNegotiation.verify(ServerPath.REMUX, copied))
+        assertEquals(Refusal.AUDIO, PlaybackNegotiation.verify(ServerPath.REMUX, audioConverted))
+        assertNull(PlaybackNegotiation.verify(ServerPath.AUDIO_ONLY, audioConverted))
+        assertNull(PlaybackNegotiation.verify(ServerPath.AUDIO_ONLY, copied))
+        for (path in listOf(ServerPath.REMUX, ServerPath.AUDIO_ONLY)) {
+            assertEquals(Refusal.VIDEO, PlaybackNegotiation.verify(path, encoded))
+            assertEquals(Refusal.UNCONFIRMED, PlaybackNegotiation.verify(path, null))
+        }
+        assertNull(PlaybackNegotiation.verify(ServerPath.COMPATIBILITY, encoded))
+    }
+
     @Test fun rewriteMapsEveryUriAndRejectsEscapes() {
         val source = "https://media.example/jf/videos/$item/main.m3u8".toHttpUrl()
         val seen = mutableListOf<String>()

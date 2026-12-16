@@ -7,6 +7,7 @@ import android.view.Surface
 enum class PlaybackFailure { DECODER, SOURCE, OTHER }
 
 interface Engine {
+    fun attachSubtitles(files: List<SubtitleFile>) = Unit
     var onAspect: (Float) -> Unit
     /** Main thread, a few times a second while a source is loaded. An unknown duration is 0. */
     var onTime: (positionMs: Long, durationMs: Long, paused: Boolean) -> Unit
@@ -39,6 +40,15 @@ interface Engine {
     fun selectTrack(kind: TrackKind, id: String?)
     /** Show subtitles [delayMs] later (negative: earlier). Carries over to the next source loaded. */
     fun setSubtitleDelay(delayMs: Long)
+    /**
+     * Main thread: the loaded video's frame rate, snapped by [FrameRates.normalize] (23.976 is
+     * exactly 24000/1001f). Sent once the stream or its first frames reveal it, and again only
+     * if it changes; never for audio-only sources. Pick a refresh rate with
+     * [FrameRates.bestRefreshRate]. Engines that can't tell keep this default and send nothing.
+     */
+    var onFrameRate: (Float) -> Unit
+        get() = {}
+        set(_) {}
     val canDelayAudio: Boolean get() = false
     fun setAudioDelay(delayMs: Long) = Unit
     /**

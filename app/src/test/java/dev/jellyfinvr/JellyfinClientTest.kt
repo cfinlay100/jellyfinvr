@@ -483,4 +483,96 @@ class JellyfinClientTest {
         }
         assertThrows(IllegalArgumentException::class.java) { client.list(account, "genre") }
     }
+
+    private val otherSourceId = "b1b2c3d4e5f60718293a4b5c6d7e8f90"
+
+    private fun withSources() = page("""
+        {"Id":"$episodeId","Name":"x","Type":"Episode","MediaSources":[
+          {"Id":"$otherSourceId","Path":"/media/other.mkv","MediaStreams":[
+            {"Type":"Subtitle","Index":2,"Codec":"srt","IsExternal":true,"IsTextSubtitleStream":true,"Language":"fre","DisplayTitle":"French"}]},
+          {"Id":"$episodeId","Path":"/media/secret/show.mkv","MediaStreams":[
+            {"Type":"Video","Index":0,"Codec":"hevc"},
+            {"Type":"Subtitle","Index":1,"Codec":"subrip","IsExternal":false,"IsTextSubtitleStream":true,"Language":"eng"},
+            {"Type":"Subtitle","Index":3,"Codec":"srt","IsExternal":true,"IsTextSubtitleStream":true,"Language":"eng",
+              "DisplayTitle":"English - SRT - External","IsDefault":true,"Path":"/media/secret/show.en.srt",
+              "DeliveryUrl":"/Videos/x/Subtitles/3/0/Stream.srt?api_key=leak"},
+            {"Type":"Subtitle","Index":4,"Codec":"ass","IsExternal":true,"IsTextSubtitleStream":true,"Language":"pt-BR",
+              "Title":"/media/secret/show.pt.ass","IsForced":true},
+            {"Type":"Subtitle","Index":5,"Codec":"webvtt","IsExternal":true,"Language":null,"DisplayTitle":null,"Title":"Commentary\u0007  track"},
+            {"Type":"Subtitle","Index":6,"Codec":"PGSSUB","IsExternal":true,"IsTextSubtitleStream":false},
+            {"Type":"Subtitle","Index":7,"Codec":"sub","IsExternal":true,"IsTextSubtitleStream":true},
+            {"Type":"Subtitle","Index":-1,"Codec":"srt","IsExternal":true},
+            {"Type":"Subtitle","Index":3,"Codec":"ssa","IsExternal":true},
+            {"Type":"Subtitle","Index":8,"Codec":"ssa","IsExternal":true,"Language":"not a code!"}]}]}
+    """.trimIndent())
+
+    @Test fun externalSubtitlesComeFromTheOriginalSourceWithoutPaths() {
+        server.enqueue(withSources())
+        val subs = client.externalSubtitles(account, episodeId)
+        val sent = server.takeRequest()
+        assertEquals("/jellyfin/Items", sent.requestUrl!!.encodedPath)
+        assertEquals(episodeId, sent.query("ids"))
+        assertEquals("MediaSources", sent.query("fields"))
+        assertFalse(sent.path!!.contains(token))
+        assertEquals(listOf(3, 4, 5, 8), subs.map { it.index })
+        assertTrue(subs.all { it.mediaSourceId == episodeId })
+        assertEquals(
+            ExternalSubtitle(episodeId, 3, SubtitleFormat.SRT, "eng", "English - SRT - External", isDefault = true, isForced = false),
+            subs[0],
+        )
+        // A label that could be a server path falls back to the language.
+        assertEquals(ExternalSubtitle(episodeId, 4, SubtitleFormat.ASS, "pt-BR", "pt-BR", isDefault = false, isForced = true), subs[1])
+        assertEquals(SubtitleFormat.VTT, subs[2].format)
+        assertEquals("Commentary track", subs[2].label)
+        assertNull(subs[2].language)
+        assertEquals("External subtitles", subs[3].label)
+        assertNull(subs[3].language)
+        assertTrue(subs.none { "secret" in it.toString() || "api_key" in it.toString() })
+    }
+
+    @Test fun externalSubtitlesOfAChosenOrUnknownSource() {
+        server.enqueue(withSources())
+        val other = client.externalSubtitles(account, episodeId, otherSourceId)
+        assertEquals(listOf(ExternalSubtitle(otherSourceId, 2, SubtitleFormat.SRT, "fre", "French", false, false)), other)
+        server.enqueue(withSources())
+        assertEquals(emptyList<ExternalSubtitle>(), client.externalSubtitles(account, episodeId, "c0000000000000000000000000000000"))
+        server.enqueue(page())
+        assertEquals(emptyList<ExternalSubtitle>(), client.externalSubtitles(account, episodeId))
+        server.enqueue(page("""{"Id":"$episodeId","Name":"x","Type":"Movie"}"""))
+        assertEquals(emptyList<ExternalSubtitle>(), client.externalSubtitles(account, episodeId))
+        assertThrows(IllegalArgumentException::class.java) { client.externalSubtitles(account, episodeId, "../x") }
+        server.enqueue(MockResponse().setResponseCode(401))
+        assertEquals(JellyfinClient.SESSION_EXPIRED, failure { client.externalSubtitles(account, episodeId) })
+    }
+
+    @Test fun subtitleFetchesItsOwnFormatWithTheTokenInTheHeaderOnly() {
+        val sub = ExternalSubtitle(episodeId, 4, SubtitleFormat.ASS, "eng", "English", false, false)
+        server.enqueue(MockResponse().setBody("[Script Info]\n[Events]\n"))
+        assertEquals("[Script Info]\n[Events]\n", client.subtitle(account, episodeId, sub, 1024, 5_000).toString(Charsets.UTF_8))
+        val sent = server.takeRequest()
+        assertEquals("/jellyfin/Videos/$episodeId/$episodeId/Subtitles/4/Stream.ass", sent.path)
+        assertTrue(sent.authorization().endsWith("Token=\"$token\""))
+
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertEquals("These subtitles are no longer available", failure { client.subtitle(account, episodeId, sub, 1024, 5_000) })
+        server.enqueue(MockResponse().setBody("x".repeat(2048)))
+        assertEquals("The server sent too much data", failure { client.subtitle(account, episodeId, sub, 1024, 5_000) })
+        server.enqueue(MockResponse().setBody("1\n").setBodyDelay(2, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals("The server took too long to respond", failure { client.subtitle(account, episodeId, sub, 1024, 300) })
+        assertThrows(IllegalArgumentException::class.java) { client.subtitle(account, episodeId, sub.copy(index = -1), 1024, 5_000) }
+        assertThrows(IllegalArgumentException::class.java) {
+            client.subtitle(account, episodeId, sub.copy(mediaSourceId = "../../Users"), 1024, 5_000)
+        }
+        assertThrows(IllegalArgumentException::class.java) { client.subtitle(account, episodeId, sub, 0, 5_000) }
+    }
+
+    @Test fun subtitleRefusesRedirects() {
+        val sub = ExternalSubtitle(episodeId, 3, SubtitleFormat.SRT, "eng", "English", false, false)
+        MockWebServer().use { other ->
+            other.start(InetAddress.getByName("127.0.0.1"), 0)
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", other.url("/stolen.srt")))
+            assertTrue(failure { client.subtitle(account, episodeId, sub, 1024, 5_000) }.startsWith("The server redirected"))
+            assertEquals(0, other.requestCount)
+        }
+    }
 }

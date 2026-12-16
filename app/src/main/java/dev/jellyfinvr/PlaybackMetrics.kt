@@ -48,7 +48,25 @@ internal class PlaybackMetrics(
     private var outputChannels: Int? = null
     private var outputSampleRate: Int? = null
     private var displayAspect: Float? = null
+    private var videoCodec: String? = null
+    private var videoWidth: Int? = null
+    private var videoHeight: Int? = null
+    private var frameRate: Float? = null
+    private var frameRateMeasured: Boolean? = null
+    private var sourceTransfer: VideoColor.Transfer? = null
+    private var sourcePrimaries: VideoColor.Primaries? = null
+    private var outputTransfer: VideoColor.Transfer? = null
+    private var outputPrimaries: VideoColor.Primaries? = null
+    private var dolbyVision: Int? = null
+    private var hdrMapping: HdrMapping? = null
+    private var audioCodec: String? = null
+    private var audioEncoding: String? = null
+    private var maxConsecutiveDropped: Long? = null
+    private var pacing: FramePacing.Snapshot? = null
     private val dropped = Counter()
+    private val skipped = Counter()
+    private val voDelayed = Counter()
+    private val mistimed = Counter()
     private val decoderDropped = Counter()
     private val rendered = Counter()
     private var deviceStart = DeviceSample()
@@ -90,11 +108,66 @@ internal class PlaybackMetrics(
     fun seek() { if (end == null) seeks++ }
 
     /** Counters accumulate deltas, including renderer resets, instead of leaking previous plays. */
-    fun video(dropped: Long?, decoderDropped: Long?, rendered: Long?, baseline: Boolean = false) {
+    fun video(dropped: Long?, decoderDropped: Long?, rendered: Long?, baseline: Boolean = false, skipped: Long? = null) {
         if (end != null) return
         this.dropped.update(dropped, baseline)
         this.decoderDropped.update(decoderDropped, baseline)
         this.rendered.update(rendered, baseline)
+        this.skipped.update(skipped, baseline)
+    }
+
+    /** libmpv's late-presentation counters, accumulated like [video]. */
+    fun presentation(voDelayed: Long?, mistimed: Long?) {
+        if (end != null) return
+        this.voDelayed.update(voDelayed, false)
+        this.mistimed.update(mistimed, false)
+    }
+
+    /** Media3's longest run of dropped frames, and how evenly frames were released (this run only). */
+    fun pacing(maxConsecutiveDropped: Long?, snapshot: FramePacing.Snapshot?) {
+        if (end != null) return
+        maxConsecutiveDropped?.takeIf { it >= 0 }?.let { this.maxConsecutiveDropped = maxOf(this.maxConsecutiveDropped ?: 0, it) }
+        snapshot?.takeIf { it.intervals > 0 }?.let { pacing = it }
+    }
+
+    /** [codec] is a [MediaNames.codec] family. */
+    fun videoFormat(codec: String?, width: Int?, height: Int?) {
+        if (end != null) return
+        codec?.let { videoCodec = it }
+        if (width != null && height != null && width in 1..16_384 && height in 1..16_384) {
+            videoWidth = width
+            videoHeight = height
+        }
+    }
+
+    /** [fps] from the container or stream ([measured] false) or from frame timestamps. */
+    fun frameRate(fps: Float?, measured: Boolean) {
+        if (end != null) return
+        FrameRates.normalize(fps)?.let {
+            frameRate = it
+            frameRateMeasured = measured
+        }
+    }
+
+    /** Source signalling, and what the decoder or renderer reports sending to the screen. */
+    fun colour(
+        source: VideoColor.Transfer?, primaries: VideoColor.Primaries?, dolbyVision: Int?,
+        output: VideoColor.Transfer?, outputPrimaries: VideoColor.Primaries?,
+    ) {
+        if (end != null) return
+        source?.let { sourceTransfer = it }
+        primaries?.let { sourcePrimaries = it }
+        dolbyVision?.takeIf { it in 1..20 }?.let { this.dolbyVision = it }
+        output?.let { outputTransfer = it }
+        outputPrimaries?.let { this.outputPrimaries = it }
+        HdrMapping.of(sourceTransfer, outputTransfer, this.outputPrimaries)?.let { hdrMapping = it }
+    }
+
+    /** [codec] is a [MediaNames.codec] family; [encoding] is what the audio output was given. */
+    fun audioFormat(codec: String?, encoding: String?) {
+        if (end != null) return
+        codec?.let { audioCodec = it }
+        encoding?.let { audioEncoding = it }
     }
 
     fun audio(sourceChannels: Int?, outputChannels: Int?, outputSampleRate: Int?) {
@@ -172,6 +245,31 @@ internal class PlaybackMetrics(
             .put("audio_output_channels_last", outputChannels ?: JSONObject.NULL)
             .put("audio_output_sample_rate_last", outputSampleRate ?: JSONObject.NULL)
             .put("display_aspect_last", displayAspect ?: JSONObject.NULL)
+            .put("video_codec_last", videoCodec ?: JSONObject.NULL)
+            .put("video_width_last", videoWidth ?: JSONObject.NULL)
+            .put("video_height_last", videoHeight ?: JSONObject.NULL)
+            .put("video_frame_rate_last", frameRate?.let { Math.round(it * 1000.0) / 1000.0 } ?: JSONObject.NULL)
+            .put("video_frame_rate_signal", when (frameRateMeasured) {
+                null -> JSONObject.NULL
+                true -> "frame_timestamps"
+                false -> "stream"
+            })
+            .put("video_source_transfer_last", sourceTransfer?.name?.lowercase() ?: JSONObject.NULL)
+            .put("video_source_primaries_last", sourcePrimaries?.name?.lowercase() ?: JSONObject.NULL)
+            .put("video_output_transfer_last", outputTransfer?.name?.lowercase() ?: JSONObject.NULL)
+            .put("video_output_primaries_last", outputPrimaries?.name?.lowercase() ?: JSONObject.NULL)
+            .put("dolby_vision_profile_last", dolbyVision ?: JSONObject.NULL)
+            .put("hdr_mapping_last", hdrMapping?.label ?: JSONObject.NULL)
+            .put("audio_source_codec_last", audioCodec ?: JSONObject.NULL)
+            .put("audio_output_encoding_last", audioEncoding ?: JSONObject.NULL)
+            .put("skipped_video_buffers", skipped.total ?: JSONObject.NULL)
+            .put("max_consecutive_dropped_buffers", maxConsecutiveDropped ?: JSONObject.NULL)
+            .put("vo_delayed_frames", voDelayed.total ?: JSONObject.NULL)
+            .put("mistimed_frames", mistimed.total ?: JSONObject.NULL)
+            .put("paced_frame_intervals", pacing?.intervals ?: JSONObject.NULL)
+            .put("frame_interval_rms_deviation_ms", pacing?.rmsDeviationMs?.takeIf { it.isFinite() }
+                ?.let { Math.round(it * 100.0) / 100.0 } ?: JSONObject.NULL)
+            .put("long_frame_intervals", pacing?.longIntervals ?: JSONObject.NULL)
             .put("device_start", device(deviceStart)).put("device_last", device(deviceLast))
             .put("peak_thermal_status", peakThermal ?: JSONObject.NULL)
     }

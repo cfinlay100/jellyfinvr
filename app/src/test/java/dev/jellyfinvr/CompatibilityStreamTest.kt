@@ -30,6 +30,8 @@ class CompatibilityStreamTest {
     private var media = "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:3,\nhls1/main/0.ts?runtimeTicks=0&ApiKey=$token\n#EXT-X-ENDLIST\n"
     private var transcodingUrl = "/videos/$item/master.m3u8?DeviceId=d&MediaSourceId=$item&api_key=$token"
     private var segment = MockResponse().setBody("G-segment")
+    private var streams = JSONArray()
+    private var sessions = "[]"
 
     @Before fun setUp() {
         server = MockWebServer().apply {
@@ -40,12 +42,14 @@ class CompatibilityStreamTest {
                     return when {
                         path == "/jf/Items/$item/PlaybackInfo" -> MockResponse().setBody(playbackInfo ?: JSONObject()
                             .put("PlaySessionId", "play1")
-                            .put("MediaSources", JSONArray().put(JSONObject().put("TranscodingUrl", transcodingUrl)))
+                            .put("MediaSources", JSONArray().put(JSONObject().put("TranscodingUrl", transcodingUrl)
+                                .put("MediaStreams", streams)))
                             .toString())
                         path == "/jf/videos/$item/master.m3u8" -> MockResponse().setBody(master)
                         path == "/jf/videos/$item/main.m3u8" -> MockResponse().setBody(media)
                         path == "/jf/videos/$item/hls1/main/0.ts" -> segment
                         path == "/jf/Videos/ActiveEncodings" -> MockResponse().setResponseCode(204)
+                        path == "/jf/Sessions" -> MockResponse().setBody(sessions)
                         else -> MockResponse().setResponseCode(404)
                     }
                 }
@@ -56,8 +60,27 @@ class CompatibilityStreamTest {
 
     @After fun tearDown() = server.shutdown()
 
-    private fun stream() = CompatibilityStream(
-        Account("http://127.0.0.1:${server.port}/jf/", user, "Name", token, "quest-device"), item)
+    private fun stream(path: ServerPath = ServerPath.COMPATIBILITY) = CompatibilityStream(
+        Account("http://127.0.0.1:${server.port}/jf/", user, "Name", token, "quest-device"), item, path = path)
+
+    /** A copy-path answer: HEVC + AC3, with the limits Jellyfin adds that would make it encode. */
+    private fun copyServer(videoDirect: Boolean?, audioDirect: Boolean = true, container: String = "mp4") {
+        transcodingUrl = "/videos/$item/master.m3u8?DeviceId=d&VideoBitrate=999808000&MaxFramerate=24&AudioStreamIndex=1" +
+            "&TranscodeReasons=AudioCodecNotSupported&api_key=$token"
+        streams = JSONArray().put(JSONObject().put("Type", "Video").put("Codec", "hevc").put("Index", 0))
+            .put(JSONObject().put("Type", "Audio").put("Codec", "ac3").put("Index", 1))
+        sessions = if (videoDirect == null) "[]" else JSONArray().put(JSONObject().put("DeviceId", "quest-device")
+            .put("TranscodingInfo", JSONObject().put("Container", container).put("IsVideoDirect", videoDirect)
+                .put("IsAudioDirect", audioDirect).put("VideoCodec", "hevc").put("AudioCodec", "ac3"))).toString()
+    }
+
+    /** Fetches master and media playlists, then the first segment, through the relay. */
+    private fun firstSegment(stream: CompatibilityStream): okhttp3.Response {
+        val masterText = get(stream.url).use { assertEquals(200, it.code); it.body!!.string() }
+        val mediaUrl = stream.url.toHttpUrl().resolve(entry(masterText))!!
+        val mediaText = get(mediaUrl.toString()).use { assertEquals(200, it.code); it.body!!.string() }
+        return get(mediaUrl.resolve(entry(mediaText))!!.toString())
+    }
 
     private fun get(url: String) = http.newCall(Request.Builder().url(url).build()).execute()
 
@@ -175,6 +198,120 @@ class CompatibilityStreamTest {
         stream.close()
         assertThrows(IOException::class.java) { get(stream.url).close() }
         assertEquals(0, requests.size)
+    }
+
+    @Test fun compatibilityNeverAsksTheServerWhatItIsDoing() {
+        copyServer(videoDirect = false)
+        stream().use { stream -> firstSegment(stream).use { assertEquals(200, it.code) } }
+        assertTrue(requests.none { it.requestUrl!!.encodedPath.endsWith("/Sessions") })
+        // Compatibility keeps the server's limits.
+        assertNotNull(requests.single { it.requestUrl!!.encodedPath.endsWith("master.m3u8") }.requestUrl!!.queryParameter("VideoBitrate"))
+    }
+
+    @Test fun remuxCopiesWithoutEncodeLimitsOnceTheServerConfirms() {
+        copyServer(videoDirect = true)
+        stream(ServerPath.REMUX).use { stream ->
+            assertEquals(ServerPath.REMUX, stream.path)
+            firstSegment(stream).use {
+                assertEquals(200, it.code)
+                assertEquals("G-segment", it.body!!.string())
+            }
+            assertEquals(PlaybackNegotiation.Transcoding(true, true, "mp4", "hevc", "ac3"), stream.transcoding)
+            assertNull(stream.refusal)
+            firstSegment(stream).use { assertEquals(200, it.code) }
+        }
+        val body = JSONObject(requests.first { it.method == "POST" }.body.readUtf8())
+        assertEquals("mp4", body.getJSONObject("DeviceProfile").getJSONArray("TranscodingProfiles").getJSONObject(0).getString("Container"))
+        val master = requests.first { it.requestUrl!!.encodedPath.endsWith("master.m3u8") }.requestUrl!!
+        assertNull(master.queryParameter("VideoBitrate"))
+        assertNull(master.queryParameter("MaxFramerate"))
+        assertEquals("1", master.queryParameter("AudioStreamIndex"))
+        val check = requests.first { it.requestUrl!!.encodedPath == "/jf/Sessions" }
+        assertEquals("quest-device", check.requestUrl!!.queryParameter("deviceId"))
+        assertTrue(check.getHeader("Authorization")!!.contains("Token=\"$token\""))
+        // Confirmed once; later segments go straight through.
+        assertEquals(1, requests.count { it.requestUrl!!.encodedPath == "/jf/Sessions" })
+    }
+
+    @Test fun remuxSkipsStaleAudioConversionReport() {
+        copyServer(videoDirect = true)
+        val valid = JSONArray(sessions).getJSONObject(0)
+        val stale = JSONObject(valid.toString())
+        stale.getJSONObject("TranscodingInfo").put("AudioCodec", "aac").put("IsAudioDirect", false)
+        sessions = JSONArray().put(stale).put(valid).toString()
+        stream(ServerPath.REMUX).use { stream ->
+            firstSegment(stream).use { assertEquals(200, it.code) }
+            assertEquals("ac3", stream.transcoding!!.audioCodec)
+        }
+    }
+
+    @Test fun copyPathStopsAServerThatEncodesTheVideo() {
+        for (path in listOf(ServerPath.REMUX, ServerPath.AUDIO_ONLY)) {
+            requests.clear()
+            copyServer(videoDirect = false)
+            if (path == ServerPath.AUDIO_ONLY) sessions = sessions.replace("ac3", "aac")
+            stream(path).use { stream ->
+                firstSegment(stream).use { assertEquals(502, it.code) }
+                assertEquals(Refusal.VIDEO, stream.refusal!!.reason)
+                assertEquals(path, stream.refusal!!.path)
+                assertNull(stream.transcoding)
+                // Nothing more is relayed, the master included.
+                get(stream.url).use { assertEquals(502, it.code) }
+                val stop = waitFor { requests.firstOrNull { it.method == "DELETE" } }
+                assertEquals("play1", stop.requestUrl!!.queryParameter("playSessionId"))
+            }
+            assertEquals(1, requests.count { it.requestUrl!!.encodedPath.endsWith("0.ts") })
+        }
+    }
+
+    @Test fun remuxStopsAServerThatConvertsTheAudioButAudioConversionPlays() {
+        copyServer(videoDirect = true, audioDirect = false)
+        stream(ServerPath.REMUX).use { stream ->
+            firstSegment(stream).use { assertEquals(502, it.code) }
+            assertEquals(Refusal.AUDIO, stream.refusal!!.reason)
+        }
+        sessions = sessions.replace("ac3", "aac")
+        stream(ServerPath.AUDIO_ONLY).use { stream ->
+            firstSegment(stream).use { assertEquals(200, it.code) }
+            assertFalse(stream.transcoding!!.audioDirect)
+        }
+    }
+
+    @Test fun copyPathStopsWhenTheServerNeverConfirms() {
+        copyServer(videoDirect = null)
+        stream(ServerPath.AUDIO_ONLY).use { stream ->
+            stream.confirmWithinMs = 300
+            firstSegment(stream).use { assertEquals(502, it.code) }
+            assertEquals(Refusal.UNCONFIRMED, stream.refusal!!.reason)
+        }
+        assertTrue(requests.count { it.requestUrl!!.encodedPath == "/jf/Sessions" } > 1)
+        // A Compatibility transcode that is still stopping (ts) doesn't count as confirmation.
+        requests.clear()
+        copyServer(videoDirect = true, container = "ts")
+        stream(ServerPath.REMUX).use { stream ->
+            stream.confirmWithinMs = 300
+            firstSegment(stream).use { assertEquals(502, it.code) }
+            assertEquals(Refusal.UNCONFIRMED, stream.refusal!!.reason)
+        }
+    }
+
+    @Test fun prepareRefusesBeforeAnyPlayerAsks() {
+        copyServer(videoDirect = true)
+        streams = JSONArray().put(JSONObject().put("Type", "Video").put("Codec", "mpeg4"))
+        stream(ServerPath.REMUX).use { stream ->
+            assertEquals(Refusal.VIDEO, assertThrows(PathRefused::class.java) { stream.prepare() }.reason)
+            assertEquals(Refusal.VIDEO, stream.refusal!!.reason)
+            get(stream.url).use { assertEquals(502, it.code) }
+        }
+        assertTrue(requests.none { it.requestUrl!!.encodedPath.endsWith("master.m3u8") })
+        assertEquals(1, requests.count { it.method == "POST" })
+        // A title the server can copy prepares without a player.
+        streams = JSONArray().put(JSONObject().put("Type", "Video").put("Codec", "h264"))
+        stream(ServerPath.REMUX).use { stream ->
+            stream.prepare()
+            assertNull(stream.refusal)
+            get(stream.url).use { assertEquals(200, it.code) }
+        }
     }
 
     private fun <T : Any> waitFor(find: () -> T?): T {
