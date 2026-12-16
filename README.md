@@ -61,7 +61,7 @@ Tap the selected server path again to leave it. The two copy paths keep the sour
 
 **Load external subtitles** looks for Jellyfin text tracks (SRT, WebVTT, ASS and SSA). Tap **Add … & play** to restart with the files, then choose a track under Subtitles. Downloads are limited to 16 tracks and 24 MiB per title. The client removes temporary files when leaving the title. Embedded PGS and VobSub support depends on the engine. Test styled subtitles in mpv and use Media3 for adjustable caption depth.
 
-The player requests a suitable headset refresh rate as the video frame rate or playback speed changes. The runtime determines the actual rate. Check 24 fps material at 72 Hz, 30 fps at 90 Hz and 60 fps at 120 Hz. Compare a 25 fps sample separately because none of the four candidate rates is an exact multiple. Compare Cinema at zero and nonzero Screen light using the same film segment.
+The player requests a suitable headset refresh rate as the video frame rate or playback speed changes. Open **More → Playback** and look beside the player name for the current display rate in Hz. It updates with the player statistics and stays blank when the runtime cannot confirm the rate. Check 24 fps material at 72 Hz, 30 fps at 90 Hz and 60 fps at 120 Hz. Compare a 25 fps sample separately because none of the four candidate rates is an exact multiple. Compare Cinema at zero and nonzero Screen light using the same film segment.
 
 ## Build and install
 

@@ -100,6 +100,23 @@ class PlaybackTracksTest {
         subtitles = listOf(sub("1", "eng", "subrip", selected = true), sub("2", "jpn", "ass")),
     )
 
+    @Test fun diagnosticsReadTheCurrentDisplayRateAndOmitUnavailableSamples() {
+        lateinit var report: (String) -> Unit
+        controller.createEngine = { mpv, status, _, _ -> report = status; FakeEngine(mpv) }
+        controller.lab(false)
+        tap("mpv")
+        for (rate in listOf(72f, 90f, Float.NaN, 0f, null)) {
+            controller.displayHz = { rate }
+            report("decoder ready")
+            val line = shown().single { it.endsWith("decoder ready") }
+            assertEquals(rate != null && rate > 0, " Hz" in line)
+            if (rate != null && rate > 0) assertTrue("${rate.toInt()} Hz" in line)
+        }
+        controller.displayHz = { error("session ended") }
+        report("still running")
+        assertTrue(shown().any { it.endsWith("still running") && " Hz" !in it })
+    }
+
     @Test fun audioDelayRemainsIndependentAndResetsOnNewTitle() {
         controller.lab(false)
         tap("mpv")

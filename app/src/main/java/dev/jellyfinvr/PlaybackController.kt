@@ -126,6 +126,7 @@ class PlaybackController(private val activity: Activity) {
     private var selection: Selection? = null
     private var mpvPreferred = false
     var onFrameRate: (Float) -> Unit = {}
+    internal var displayHz: () -> Float? = { null }
     private var fps = 0f
     private var path = ServerPath.COMPATIBILITY
     private lateinit var paths: LinearLayout
@@ -743,7 +744,13 @@ class PlaybackController(private val activity: Activity) {
 
     private fun launch(useMpv: Boolean, source: Uri, target: Surface, item: Selection?, current: Int) {
         val name = engineName(useMpv)
-        val update: (String) -> Unit = { if (current == generation) status.text = "$name · $it" }
+        val update: (String) -> Unit = { message ->
+            if (current == generation) {
+                val hz = runCatching(displayHz).getOrNull()?.takeIf { it.isFinite() && it > 0f }
+                val display = hz?.let { " · " + it.toString().removeSuffix(".0") + " Hz" }.orEmpty()
+                status.text = "$name$display · $message"
+            }
+        }
         val captions: (List<Cue>) -> Unit = { if (current == generation) onSubtitle(it) }
         hardwareOnly = item != null && compatibility != null && when {
             compat -> path != ServerPath.COMPATIBILITY

@@ -60,6 +60,7 @@ class QuestActivity : AppSystemActivity() {
   private val playback: PlaybackController by lazy {
     PlaybackController(this).also { controller ->
       controller.onFrameRate = ::matchRefresh
+      controller.displayHz = { if (sceneReady && wasFocused) scene.getConfirmedFrameRate() else null }
       controller.onReported = { if (!watching) home?.refresh() }
       controller.onAspect = { ratio ->
         sourceAspect = ratio
