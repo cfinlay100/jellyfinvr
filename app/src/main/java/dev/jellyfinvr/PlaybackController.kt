@@ -1,7 +1,6 @@
 package dev.jellyfinvr
 
 import android.app.Activity
-import android.graphics.Color
 import android.net.Uri
 import android.view.Gravity
 import android.view.Surface
@@ -66,6 +65,7 @@ class PlaybackController(private val activity: Activity) {
     internal var onBack: () -> Unit = {}
     internal var onHide: () -> Unit = {}
     internal var onPlaying: (Boolean) -> Unit = {}
+    internal var onAttention: () -> Unit = {}
     internal var running = false
         private set(value) {
             if (field == value) return
@@ -89,6 +89,9 @@ class PlaybackController(private val activity: Activity) {
     private lateinit var transport: LinearLayout
     private lateinit var audioButton: Button
     private lateinit var subtitleButton: Button
+    /** One-tap track choosers on the compact bar; settings has its own labelled pair. */
+    private lateinit var quickAudio: Button
+    private lateinit var quickSubtitles: Button
     private var remote = false
     /** Tracks the current engine last reported; empty until it has loaded a source. */
     private var tracks = TrackList()
@@ -102,13 +105,17 @@ class PlaybackController(private val activity: Activity) {
     private var trackSource: String? = null
     private val chooser = TrackChooser(activity, ::pickTrack, ::shiftSubtitles, ::closeChooser)
     private val notice = TextView(activity).apply {
-        textSize = 20f
-        setTextColor(Color.rgb(255, 196, 92))
+        textSize = 19f
+        typeface = DeckStyle.MEDIUM
+        setTextColor(DeckStyle.WARNING)
+        setPadding(dp(8), dp(6), dp(8), 0)
         visibility = View.GONE
     }
     private val status = TextView(activity).apply {
-        textSize = 20f
-        setTextColor(Color.rgb(196, 204, 212))
+        textSize = 18f
+        typeface = DeckStyle.REGULAR
+        setTextColor(DeckStyle.MUTED)
+        setPadding(dp(8), dp(6), dp(8), 0)
         maxLines = 7
         text = "Preparing video surface…"
     }
@@ -117,11 +124,12 @@ class PlaybackController(private val activity: Activity) {
 
     private fun LinearLayout.button(label: String, weight: Float = 1f, action: Button.() -> Unit): Button =
         Button(activity).apply {
-            setTextColor(Color.WHITE)
+            setTextColor(DeckStyle.TEXT)
             theatreButton()
             backgroundTintList = theatreTint(IDLE)
             text = label
-            textSize = 22f
+            textSize = 21f
+            typeface = DeckStyle.MEDIUM
             isAllCaps = false
             maxLines = 1
             minWidth = 0
@@ -135,15 +143,32 @@ class PlaybackController(private val activity: Activity) {
             block()
         }.also { addView(it) }
 
+    /** A round icon on the transport; it lights cyan while aimed at. */
+    private fun LinearLayout.icon(glyph: Glyph, sizeDp: Int = ICON_DP, glyphDp: Int = 34, action: () -> Unit): Button =
+        glyphButton(activity, glyph, dp(glyphDp), DeckStyle.TEXT, DeckStyle.CYAN, dp(6)).apply {
+            backgroundTintList = theatreTint(DeckStyle.SURFACE)
+            setOnClickListener { action() }
+        }.also { addView(it, LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)).apply { setMargins(dp(3), 0, dp(3), 0) }) }
+
+    /** Left and right clusters share the spare width equally, so play sits dead centre. */
+    private fun LinearLayout.cluster(side: Int, block: LinearLayout.() -> Unit) =
+        LinearLayout(activity).apply {
+            gravity = side or Gravity.CENTER_VERTICAL
+            block()
+        }.also { addView(it, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)) }
+
     private val panel by lazy {
         ScrollView(activity).apply {
             addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 heading = TextView(activity).apply {
-                    setTextColor(Color.rgb(255, 218, 161))
-                    textSize = 26f
+                    setTextColor(DeckStyle.TEXT)
+                    textSize = 24f
+                    typeface = DeckStyle.MEDIUM
+                    letterSpacing = 0.01f
                     maxLines = 1
                     ellipsize = android.text.TextUtils.TruncateAt.END
+                    setPadding(dp(8), 0, dp(8), dp(2))
                 }
                 addView(heading)
                 sources = row {
@@ -177,15 +202,27 @@ class PlaybackController(private val activity: Activity) {
                         start(mpvPreferred)
                     }
                 }
-                timeline = Timeline(activity, ::scrub).apply { setPadding(dp(4), dp(6), dp(4), dp(6)) }
+                timeline = Timeline(activity, ::scrub).apply { setPadding(dp(4), 0, dp(4), 0) }
                 addView(timeline)
                 transport = row {
-                    button("Back") { onBack() }
-                    button("−10 s") { skip(-10) }
-                    playButton = button("Play", 1.2f) { togglePlay() }
-                    button("+10 s") { skip(10) }
-                    more = button("More") { onMore() }
-                    button("Hide") { onHide() }
+                    cluster(Gravity.START) {
+                        icon(Glyph.BACK) { onBack() }
+                        icon(Glyph.HIDE) { onHide() }
+                    }
+                    icon(Glyph.REWIND, SKIP_DP, 42) { skip(-10) }
+                    playButton = glyphButton(activity, Glyph.PLAY, dp(48), DeckStyle.INK, DeckStyle.INK, dp(6)).apply {
+                        backgroundTintList = DeckStyle.accentTint()
+                        setOnClickListener { togglePlay() }
+                    }
+                    addView(playButton, LinearLayout.LayoutParams(dp(PLAY_DP), dp(PLAY_DP)).apply {
+                        setMargins(dp(14), 0, dp(14), 0)
+                    })
+                    icon(Glyph.FORWARD, SKIP_DP, 42) { skip(10) }
+                    cluster(Gravity.END) {
+                        quickAudio = icon(Glyph.AUDIO) { quickChooser(TrackKind.AUDIO) }
+                        quickSubtitles = icon(Glyph.SUBTITLES) { quickChooser(TrackKind.SUBTITLE) }
+                        more = icon(Glyph.SETTINGS) { onMore() }
+                    }
                 }
                 options = row {
                     button("Slower") { changeSpeed(PlaybackUi.slower(speed)) }
@@ -195,12 +232,12 @@ class PlaybackController(private val activity: Activity) {
                     subtitleButton = button("Subtitles", 1.2f) { toggleChooser(TrackKind.SUBTITLE) }
                     button("Stop") { stop() }
                 }
+                options.setPadding(0, dp(6), 0, 0)
                 addView(chooser)
                 addView(notice)
                 addView(status)
             })
-            more.visibility = View.GONE
-            playButton.backgroundTintList = theatreTint(Color.rgb(151, 79, 37))
+            for (quick in listOf(more, quickAudio, quickSubtitles)) quick.visibility = View.GONE
             built = true
             refreshButtons()
         }
@@ -211,7 +248,7 @@ class PlaybackController(private val activity: Activity) {
     internal fun compact(enabled: Boolean) {
         compact = enabled
         if (enabled && chooser.state != null) closeChooser()
-        more.visibility = if (enabled) View.VISIBLE else View.GONE
+        for (quick in listOf(more, quickAudio, quickSubtitles)) quick.visibility = if (enabled) View.VISIBLE else View.GONE
         sources.visibility = if (enabled) View.GONE else View.VISIBLE
         options.visibility = sources.visibility
         status.visibility = if (enabled || chooser.state != null) View.GONE else View.VISIBLE
@@ -275,7 +312,7 @@ class PlaybackController(private val activity: Activity) {
         if (built) {
             refreshButtons()
             timeline.update(item?.startMs ?: labStartMs, item?.title?.durationMs ?: 0)
-            playButton.text = "Pause"
+            playButton.show(Glyph.PAUSE)
         }
         if (releasing || screen?.isValid != true) {
             pendingStart = useMpv
@@ -315,7 +352,7 @@ class PlaybackController(private val activity: Activity) {
         } catch (_: Exception) {
             status.text = if (remote || item != null) "Check the Jellyfin session setup." else "Load $clip.mkv with the setup script."
             showNotice(status.text.toString())
-            if (built) playButton.text = "Play"
+            if (built) playButton.show(Glyph.PLAY)
             return
         }
         launch(useMpv, source, target, item, current)
@@ -328,7 +365,7 @@ class PlaybackController(private val activity: Activity) {
             compat = false
             refreshButtons()
             showNotice("Compatibility playback isn't available in this build.")
-            playButton.text = "Play"
+            playButton.show(Glyph.PLAY)
             return
         }
         opening = true
@@ -347,7 +384,7 @@ class PlaybackController(private val activity: Activity) {
                     opened == null || url == null || !PlaybackUi.loopbackPlaylist(url) -> {
                         opened?.first?.let(::closeQuietly)
                         opening = false
-                        playButton.text = "Play"
+                        playButton.show(Glyph.PLAY)
                         status.text = "Compatibility stream unavailable."
                         showNotice("The server couldn't prepare a compatibility stream. Check the connection, or try Original.")
                     }
@@ -415,26 +452,28 @@ class PlaybackController(private val activity: Activity) {
         lastPositionMs = positionMs
         timeline.update(positionMs, PlaybackUi.duration(durationMs, selection?.title?.durationMs ?: 0, compat))
         running = !paused && !ended && !failureShown
-        if (!ended && !failureShown) playButton.text = if (paused) "Play" else "Pause"
+        if (!ended && !failureShown) playButton.show(if (paused) Glyph.PLAY else Glyph.PAUSE)
     }
 
     private fun finished() {
         running = false
+        onAttention()
         releaseStream()
         ended = true
-        playButton.text = "Replay"
+        playButton.show(Glyph.REPLAY)
     }
 
     private fun failed(reason: PlaybackFailure, useMpv: Boolean) {
         running = false
         if (failureShown) return
         failureShown = true
-        playButton.text = "Play"
+        playButton.show(Glyph.PLAY)
         showNotice(PlaybackUi.failureMessage(reason, useMpv, compat,
             library = selection != null, compatibilityAvailable = compatibility != null))
     }
 
     private fun showNotice(message: String?) {
+        if (message != null) onAttention()
         notice.text = message.orEmpty()
         notice.visibility = if (message == null) View.GONE else View.VISIBLE
     }
@@ -446,6 +485,14 @@ class PlaybackController(private val activity: Activity) {
             pendingStart == null && !opening && (selection != null || inputs.visibility == View.VISIBLE) ->
                 start(mpvPreferred)
         }
+    }
+
+    /**
+     * Pause or resume from a shortcut outside the deck. Only acts on something already launched,
+     * so it never starts playback on its own.
+     */
+    internal fun quickToggle() {
+        if (engine != null) togglePlay()
     }
 
     private fun skip(seconds: Int) {
@@ -522,6 +569,12 @@ class PlaybackController(private val activity: Activity) {
         refreshChooser()
     }
 
+    /** The compact bar opens playback settings with the list already showing. */
+    private fun quickChooser(kind: TrackKind) {
+        if (compact) onMore()
+        toggleChooser(kind)
+    }
+
     private fun toggleChooser(kind: TrackKind) {
         if (chooser.state?.kind == kind) {
             closeChooser()
@@ -581,7 +634,7 @@ class PlaybackController(private val activity: Activity) {
         if (built) refreshChooser()
         releaseStream()
         onSubtitle(emptyList())
-        if (built) playButton.text = "Play"
+        if (built) playButton.show(Glyph.PLAY)
         status.text = if (screen?.isValid == true) "Select a clip, source and player." else "Waiting for screen…"
     }
 
@@ -602,8 +655,11 @@ class PlaybackController(private val activity: Activity) {
     }
 
     private companion object {
-        val IDLE = Color.rgb(56, 49, 62)
-        val ACTIVE = Color.rgb(0, 122, 110)
+        val IDLE = DeckStyle.SURFACE
+        val ACTIVE = DeckStyle.CYAN_DEEP
+        const val ICON_DP = 84
+        const val SKIP_DP = 92
+        const val PLAY_DP = 112
     }
 }
 

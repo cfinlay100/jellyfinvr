@@ -23,7 +23,15 @@ import com.meta.spatial.runtime.ReferenceSpace
 import com.meta.spatial.runtime.SessionState
 import com.meta.spatial.toolkit.AppSystemActivity
 import com.meta.spatial.toolkit.DpDisplayOptions
-import com.meta.spatial.toolkit.Grabbable
+import com.meta.spatial.core.Vector2
+import com.meta.spatial.isdk.IsdkGrabbable
+import com.meta.spatial.isdk.IsdkGrabMovementType
+import com.meta.spatial.isdk.IsdkGrabState
+import com.meta.spatial.isdk.IsdkPanelGrabHandle
+import com.meta.spatial.isdk.IsdkSystem
+import com.meta.spatial.runtime.ButtonBits
+import com.meta.spatial.toolkit.PanelInputOptions
+import com.meta.spatial.toolkit.Visible
 import com.meta.spatial.toolkit.MediaPanelSettings
 import com.meta.spatial.toolkit.MeshCollision
 import com.meta.spatial.toolkit.Panel
@@ -53,7 +61,7 @@ class QuestActivity : AppSystemActivity() {
     PlaybackController(this).also { controller ->
       controller.onReported = { if (!watching) home?.refresh() }
       controller.onAspect = { ratio ->
-        if (watching) {
+        if (watching && ratio != displayLayout.aspect) {
           displayLayout = displayLayout.copy(aspect = ratio).clamped()
           // The controls sit just below the picture, so they follow its height too.
           layoutScene()
@@ -87,6 +95,9 @@ class QuestActivity : AppSystemActivity() {
   private var roomNote: TextView? = null
   private var brightness = 65
   private var controlsCollapsed = false
+  private val positions = PanelPositions<Pose>()
+  private var grabbing = false
+  private var panelScale = 1f
   private var saveArmed = false
   private var sizeLabel: TextView? = null
   private var passthroughButton: Button? = null
@@ -150,10 +161,41 @@ class QuestActivity : AppSystemActivity() {
         listOf(
             Panel(CONTROLS_PANEL),
             Transform(Pose(Vector3(0f, 0f, 1.5f), Quaternion(0f, 0f, 0f))),
-            Grabbable(),
+            IsdkGrabbable(movementType = IsdkGrabMovementType.Billboard),
+            IsdkPanelGrabHandle(),
+            Visible(true),
         ),
     )
+    systemManager.registerSystem(QuestInput(
+        focused = { wasFocused && sceneReady },
+        inPlayer = { watching },
+        hidden = { controlsCollapsed },
+        action = { command -> runOnUiThread { handleShortcut(command) } },
+        updateGrab = ::trackGrab,
+    ))
     layoutScene()
+  }
+
+  private fun handleShortcut(command: PanelAction) {
+    if (!wasFocused || !sceneReady) return
+    when (command) {
+      PanelAction.TOGGLE_PLAY -> if (watching) playback.quickToggle()
+      PanelAction.REVEAL -> if (watching) setCollapsed(false)
+      PanelAction.RECENTER -> if (!grabbing) {
+        positions.save(watching, null)
+        if (watching) setCollapsed(false)
+        placeControls()
+      }
+    }
+  }
+
+  private fun trackGrab() {
+    val entity = controlEntity ?: return
+    val held = entity.tryGetComponent<IsdkGrabbable>()?.grabState == IsdkGrabState.Grabbed
+    if (held == grabbing) return
+    grabbing = held
+    if (!held) positions.save(watching, entity.getComponent<Transform>().transform.copy())
+    deck?.setGrabbing(held)
   }
 
   override fun registerPanels(): List<PanelRegistration> =
@@ -186,6 +228,8 @@ class QuestActivity : AppSystemActivity() {
                 UIPanelSettings(
                     shape = QuadShapeOptions(width = ScreenLayout.CONTROLS_WIDTH, height = ScreenLayout.CONTROLS_HEIGHT),
                     display = DpDisplayOptions(width = 1200f, height = 720f),
+                    // The SDK default also clicks with A/X, which are dedicated transport keys.
+                    input = PanelInputOptions(clickButtons = ButtonBits.ButtonTriggerL or ButtonBits.ButtonTriggerR),
                 )
               },
           ),
@@ -194,17 +238,18 @@ class QuestActivity : AppSystemActivity() {
   // Pause when the system menu takes focus (FOCUSED -> VISIBLE); do not auto-resume.
   override fun onSessionStateChanged(state: SessionState) {
     super.onSessionStateChanged(state)
-    if (state == SessionState.FOCUSED) {
-      wasFocused = true
+    val lostFocus = wasFocused && state != SessionState.FOCUSED
+    wasFocused = state == SessionState.FOCUSED
+    if (wasFocused) {
       // Coming back from the system menu: make sure the chosen surroundings are still applied.
       if (sceneReady) applyEnvironment()
-    } else if (wasFocused && state == SessionState.VISIBLE) {
-      wasFocused = false
+    } else if (lostFocus) {
       playback.pause()
     }
   }
 
   override fun onSpatialShutdown() {
+    sceneReady = false
     deck?.exit()
     ui.removeCallbacks(disarmSave)
     cinema.hide()
@@ -290,15 +335,6 @@ class QuestActivity : AppSystemActivity() {
         updateLabels("Couch, desk and bed restored to defaults")
       }
     }
-    val pill = Button(ctx).apply {
-      text = "Show controls"
-      isAllCaps = false
-      setTextColor(Color.WHITE)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, PILL_TEXT_SP)
-      theatreButton()
-      backgroundTintList = theatreTint(Color.argb(200, 23, 20, 29))
-      setOnClickListener { setCollapsed(false) }
-    }
     home?.close()
     val browser = HomePanel(ctx,
         play = { account, title, resume ->
@@ -341,11 +377,9 @@ class QuestActivity : AppSystemActivity() {
     deck = root
     if (watching) root.open(false)
     frame.addView(root, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
-    frame.addView(pill, FrameLayout.LayoutParams(dp(ctx, 780f), dp(ctx, 170f), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
     frame.addView(browser.view)
     syncControls = {
       root.visibility = if (watching && !controlsCollapsed) View.VISIBLE else View.GONE
-      pill.visibility = if (watching && controlsCollapsed) View.VISIBLE else View.GONE
       browser.view.visibility = if (watching) View.GONE else View.VISIBLE
     }
     updateLabels()
@@ -363,12 +397,13 @@ class QuestActivity : AppSystemActivity() {
   }
 
   private fun setCollapsed(collapsed: Boolean) {
-    if (controlsCollapsed == collapsed) return
+    if (!watching || controlsCollapsed == collapsed || (collapsed && grabbing)) return
     controlsCollapsed = collapsed
     if (!collapsed) deck?.restored()
     armSave(false)
     syncControls()
-    layoutScene()
+    controlEntity?.setComponent(Visible(!collapsed))
+    systemManager.tryFindSystem<IsdkSystem>()?.active = !collapsed
   }
 
   private fun dp(ctx: Context, value: Float) =
@@ -398,14 +433,24 @@ class QuestActivity : AppSystemActivity() {
   }
 
   private fun layoutScene() {
-    val placement =
-        if (watching) displayLayout.controlsPlacement(controlsCollapsed)
-        else ControlsPlacement(pitch = 0f, distance = 1.5f, scale = 1f)
-    controlEntity?.setComponents(listOf(
-        Transform(atPitch(placement.pitch, placement.distance)),
-        Scale(Vector3(placement.scale, placement.scale, 1f)),
-    ))
+    placeControls()
     placeScreen()
+  }
+
+  private fun placeControls() {
+    val entity = controlEntity ?: return
+    if (grabbing) return
+    val placement = if (watching) displayLayout.controlsPlacement(false)
+        else ControlsPlacement(pitch = 0f, distance = 1.5f, scale = 1f)
+    val pose = positions.get(watching) ?: atPitch(placement.pitch, placement.distance)
+    if (panelScale != placement.scale) {
+      panelScale = placement.scale
+      entity.setComponents(listOf(
+          Scale(Vector3(panelScale, panelScale, 1f)),
+          IsdkPanelGrabHandle(scaleFactor = Vector2(panelScale, panelScale)),
+      ))
+    }
+    entity.setComponent(Transform(pose))
   }
 
   private fun atPitch(pitch: Float, distance: Float): Pose {
@@ -511,9 +556,8 @@ class QuestActivity : AppSystemActivity() {
 
     private const val TAP_HEIGHT_DP = 80f
     private const val TAP_TEXT_SP = 22f
-    private const val PILL_TEXT_SP = 60f
     private const val SAVE_TIMEOUT_MS = 8000L
-    private val BUTTON_TINT = Color.rgb(56, 49, 62)
-    private val ACTIVE_TINT = Color.rgb(133, 77, 43)
+    private val BUTTON_TINT = Color.rgb(32, 46, 65)
+    private val ACTIVE_TINT = Color.rgb(5, 102, 131)
   }
 }

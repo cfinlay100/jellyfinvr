@@ -15,7 +15,10 @@ Standalone Quest 3 client for Jellyfin. This test build includes a floating libr
 ## Watching a film
 
 - **Home** shows Continue watching, Next up and Recently added. Browse movies, series, collections or video playlists, or search by title.
-- The compact bar shrinks to **Show controls** after six seconds of playback. Select **More** for the settings tabs. **Done** returns to the compact bar, and **Back** leaves playback. The playback lab opens with settings visible.
+- Drag the edges of the library or controls to move them. Each remembers its own position during this session. Click either thumbstick to bring the current panel back to its default position.
+- **A or X** pauses or resumes without opening the controls. The compact bar hides completely after six seconds of idle playback. To show it, press and release either trigger or grip, or press **B or Y**. The opening trigger press does not select a button.
+- The centre button toggles playback. The icons beside it skip ten seconds. On the right, select audio, subtitles or the settings gear (**More**). **Close settings** returns to the compact bar. The arrow on the left leaves playback and the down arrow hides the bar. The playback lab opens with settings visible.
+- From Home, select **Resume** or **Play** on Continue watching and Next up cards to start directly. Select the artwork or title for details.
 - Under **More → Playback**, **Media3** and **mpv** play the original file by default. If playback fails, try the other player. For a library title, **Compatibility** requests HLS with H.264 SDR and stereo AAC up to 1080p. Jellyfin may copy compatible streams. Conversion can be slow, uses the server’s tone mapping, selects default audio and does not request subtitles. Toggle it off to return to the original.
 - Drag the timeline to seek. Slower and Faster adjust playback between 0.25× and 3×. Tap the speed to return to 1×.
 - Open **Audio** or **Subtitles** to choose a track by language and format. A check mark shows the current selection. Choose **Off** to hide subtitles. In mpv, adjust subtitle delay in 0.1 or 0.5 second steps and tap the value to reset it. When switching players on the same title, the app tries to match your selection.

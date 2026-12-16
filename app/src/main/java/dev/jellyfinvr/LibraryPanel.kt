@@ -44,7 +44,7 @@ class LibraryPanel(
   private val midnight = Color.rgb(10, 18, 31)
   private val surface = Color.rgb(19, 32, 49)
   private val raised = Color.rgb(29, 46, 65)
-  private val aqua = Color.rgb(99, 235, 214)
+  private val aqua = Color.rgb(93, 211, 255)
   private val ink = Color.rgb(236, 246, 250)
   private val muted = Color.rgb(164, 186, 203)
   private val warning = Color.rgb(255, 184, 160)
@@ -161,7 +161,7 @@ class LibraryPanel(
     }
     root.addView(rail, LinearLayout.LayoutParams(dp(216), ViewGroup.LayoutParams.MATCH_PARENT))
     rail.addView(label("JELLYFIN", 22, ink, true))
-    rail.addView(label("YOUR PRIVATE CINEMA", 10, aqua, true).apply {
+    rail.addView(label("Q U E S T   C I N E M A", 10, aqua, true).apply {
       letterSpacing = .16f
     }, linear(-1, 24))
     rail.addView(space(8))
@@ -172,7 +172,7 @@ class LibraryPanel(
     SECTIONS.forEach { (section, title) ->
       val item = button(title) { navigate(section, title) }.apply {
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
-        textSize = 15f
+        textSize = 16f
         setPadding(dp(14), 0, dp(6), 0)
       }
       navButtons[section] = item
@@ -316,7 +316,7 @@ class LibraryPanel(
     subtitle.text = when {
       history.isNotEmpty() -> "${history.first().heading}  /  ${location.heading}"
       location.section == "search" -> "Find your next great watch"
-      else -> "${account.name}’s library  ·  Ready when you are"
+      else -> "${account.name}’s library"
     }
     back.visibility = if (history.isNotEmpty()) View.VISIBLE else View.GONE
     searchRow.visibility = if (location.section == "search") View.VISIBLE else View.GONE
@@ -325,7 +325,7 @@ class LibraryPanel(
     val active = history.firstOrNull()?.section ?: location.section
     navButtons.forEach { (section, button) ->
       val chosen = section == active
-      button.background = interactive(if (chosen) Color.rgb(31, 73, 78) else Color.TRANSPARENT)
+      button.background = interactive(if (chosen) Color.rgb(23, 65, 87) else Color.TRANSPARENT)
       button.setTextColor(if (chosen) aqua else muted)
       button.isSelected = chosen
     }
@@ -505,7 +505,7 @@ class LibraryPanel(
         showEmpty("Your library is ready", "Nothing is in progress or newly added. Browse your movies to start watching.",
             false, action = true)
       }
-      else -> message.text = "Home  ·  Pick up where you left off"
+      else -> message.text = "Drag a panel edge to move it. Click a thumbstick to centre it."
     }
   }
 
@@ -538,15 +538,66 @@ class LibraryPanel(
         val strip = HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false; clipToPadding = false }
         val cards = row().apply { gravity = Gravity.TOP }
         strip.addView(cards, ViewGroup.LayoutParams(-2, -2))
+        val playable = shelf.section == "resume" || shelf.section == "next"
+        val height = if (playable) 164 else SHELF_ART + 84
         shelf.items.forEachIndexed { index, title ->
-          cards.addView(card(title, SHELF_ART, 0), linear(SHELF_WIDTH, SHELF_ART + 84).apply {
+          val view = if (playable) watchCard(title) else card(title, SHELF_ART, 0)
+          cards.addView(view, linear(if (playable) 452 else SHELF_WIDTH, height).apply {
             if (index > 0) leftMargin = dp(14)
           })
         }
-        container.addView(strip, linear(-1, SHELF_ART + 84))
+        container.addView(strip, linear(-1, height))
       }
     }
     container.addView(space(18))
+  }
+
+  /** Keep the title as the details target, with a separate play action for the headset. */
+  private fun watchCard(title: Title): View {
+    val card = row().apply {
+      background = interactive(surface)
+      setPadding(dp(10), dp(10), dp(18), dp(10))
+      isFocusable = true
+      setOnClickListener { showDetails(title) }
+    }
+    val (art, image, placeholder) = artwork(title, 10, compact = true)
+    card.addView(art, linear(96, 144))
+    loadPoster(image, placeholder, title, wide = false)
+    val info = column()
+    card.addView(info, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(18) })
+    info.addView(label(title.name, 22, ink, true).apply {
+      maxLines = 1
+      ellipsize = TextUtils.TruncateAt.END
+    }, linear(-1, 32))
+    info.addView(label(title.subtitle.ifBlank { typeName(title) }, 16, muted).apply {
+      maxLines = 1
+      ellipsize = TextUtils.TruncateAt.END
+    }, linear(-1, 25))
+    val resume = title.resumeMs > 0
+    if (resume && title.durationMs > 0) {
+      val progress = row().apply { setBackgroundColor(raised) }
+      val fraction = (title.resumeMs.toDouble() / title.durationMs).coerceIn(.01, 1.0).toFloat()
+      progress.weightSum = 1f
+      progress.addView(View(context).apply { setBackgroundColor(aqua) }, LinearLayout.LayoutParams(0, -1, fraction))
+      info.addView(progress, linear(-1, 4).apply { topMargin = dp(4) })
+    }
+    val actions = row()
+    info.addView(actions, linear(-1, 52).apply { topMargin = dp(12) })
+    val container = CONTAINERS.any { title.type.equals(it, true) }
+    val action = if (container) "Browse" else if (resume) "Resume" else "Play"
+    actions.addView(button(action, true) {
+      if (!mutationBusy) {
+        if (container) openChildren(title) else onPlay(title, resume)
+      }
+    }, linear(132, 50))
+    val remaining = title.durationMs - title.resumeMs
+    val caption = when {
+      resume && remaining > 0 -> duration(remaining) + " left"
+      resume -> position(title.resumeMs)
+      else -> duration(title.durationMs)
+    }
+    actions.addView(label(caption, 15, muted).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(0, -2, 1f))
+    return card
   }
 
   private fun showEmpty(title: String, description: String, canRetry: Boolean, action: Boolean = false) {
@@ -644,11 +695,14 @@ class LibraryPanel(
       background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(
           Color.HSVToColor(floatArrayOf(hue, .38f, .34f)), Color.HSVToColor(floatArrayOf((hue + 40) % 360, .45f, .18f))))
     }
+    if (compact) placeholder.addView(label(title.name.take(1).uppercase(), 38, ink, true).apply {
+      gravity = Gravity.CENTER
+    })
     placeholder.addView(label(typeName(title).uppercase(), 11, aqua, true).apply {
       letterSpacing = .14f
       gravity = Gravity.CENTER
     })
-    placeholder.addView(label(title.name, if (compact) 17 else 23, ink, true).apply {
+    if (!compact) placeholder.addView(label(title.name, 23, ink, true).apply {
       gravity = Gravity.CENTER
       maxLines = 4
       ellipsize = TextUtils.TruncateAt.END

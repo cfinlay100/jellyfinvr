@@ -30,6 +30,7 @@ internal class PlayerDeck(
     private val buttons = mutableListOf<Button>()
     private var touching = false
     private var hovering = false
+    private var grabbing = false
     private var compact = true
     private var active = false
     private var playing = playback.running
@@ -40,11 +41,11 @@ internal class PlayerDeck(
         setPadding(dp(24), dp(16), dp(24), dp(18))
         background = GradientDrawable().apply {
             cornerRadius = dp(34).toFloat()
-            setColor(Color.argb(248, 23, 20, 29))
-            setStroke(dp(2), Color.rgb(132, 100, 64))
+            setColor(Color.argb(246, 16, 23, 34))
+            setStroke(dp(2), Color.rgb(56, 84, 108))
         }
         addView(tabs)
-        listOf("Playback", "Screen", "Cinema", "Done").forEachIndexed { index, label ->
+        listOf("Playback", "Screen", "Cinema", "Close settings").forEachIndexed { index, label ->
             val button = Button(context).apply {
                 theatreButton()
                 text = label
@@ -60,9 +61,9 @@ internal class PlayerDeck(
         playback.onMore = { select(0) }
         playback.onBack = back
         playback.onHide = { collapse(true) }
+        playback.onAttention = { if (active) collapse(false) }
         playback.onPlaying = { running ->
             playing = running
-            if (!running && active) collapse(false)
             schedule()
         }
         select(null)
@@ -75,9 +76,9 @@ internal class PlayerDeck(
         pages.forEachIndexed { i, page ->
             page.visibility = if (i == (index ?: 0)) VISIBLE else GONE
             buttons[i].backgroundTintList = theatreTint(
-                if (i == index) Color.rgb(133, 77, 43) else Color.rgb(56, 49, 62))
+                if (i == index) Color.rgb(5, 102, 131) else Color.rgb(32, 46, 65))
         }
-        buttons.last().backgroundTintList = theatreTint(Color.rgb(42, 83, 84))
+        buttons.last().backgroundTintList = theatreTint(Color.rgb(23, 72, 93))
         playback.compact(compact)
         schedule()
     }
@@ -94,9 +95,14 @@ internal class PlayerDeck(
         handler.removeCallbacks(hide)
     }
 
+    fun setGrabbing(held: Boolean) {
+        grabbing = held
+        schedule()
+    }
+
     private fun schedule() {
         handler.removeCallbacks(hide)
-        if (active && playing && compact && !touching && !hovering) handler.postDelayed(hide, 6000)
+        if (active && playing && compact && !grabbing && !touching && !hovering) handler.postDelayed(hide, 6000)
     }
 
     fun restored() {
@@ -136,5 +142,5 @@ internal fun Button.theatreButton() {
 internal fun theatreTint(color: Int) = ColorStateList(
     arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf(android.R.attr.state_hovered),
         intArrayOf(android.R.attr.state_focused), intArrayOf()),
-    intArrayOf(Color.rgb(118, 61, 33), Color.rgb(148, 94, 51), Color.rgb(118, 83, 58), color),
+    intArrayOf(Color.rgb(9, 105, 147), Color.rgb(31, 107, 148), Color.rgb(43, 78, 113), color),
 )

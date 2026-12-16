@@ -33,10 +33,11 @@ class PlaybackTracksTest {
         override val canDelaySubtitles get() = mpv
         val selections = mutableListOf<Pair<TrackKind, String?>>()
         val delays = mutableListOf<Long>()
+        var toggles = 0
         var closed = false
         override fun play(uri: Uri, surface: Surface) = Unit
         override fun playFrom(uri: Uri, surface: Surface, startMs: Long, reporter: ProgressReporter?) = Unit
-        override fun toggle() = Unit
+        override fun toggle() { toggles++ }
         override fun seekBy(seconds: Int) = Unit
         override fun seekTo(positionMs: Long) = Unit
         override fun setSpeed(speed: Float) = Unit
@@ -76,6 +77,7 @@ class PlaybackTracksTest {
         buttons().single { it.text.toString() == label || it.text.toString().startsWith("$label\n") }.performClick()
         idle()
     }
+    private fun icon(label: String) = buttons().single { it.contentDescription == label }
     private fun shown() = views().filter { it.isShown }.filterIsInstance<TextView>().map { it.text.toString() }
 
     private fun audio(id: String, language: String, codec: String, channels: Int, selected: Boolean = false) =
@@ -173,5 +175,35 @@ class PlaybackTracksTest {
         fresh.onTracks(mpvTracks)
         assertEquals(emptyList<Pair<TrackKind, String?>>(), fresh.selections)
         assertEquals(emptyList<Long>(), fresh.delays)
+    }
+
+    @Test fun quickToggleOnlyPausesWhatIsAlreadyLaunched() {
+        controller.lab(demo = false)
+        controller.quickToggle()
+        // Nothing was launched, so nothing starts.
+        assertTrue(engines.isEmpty())
+
+        tap("mpv")
+        controller.quickToggle()
+        controller.quickToggle()
+        assertEquals(2, engines.single().toggles)
+        // The glyph follows the engine's reports, not the shortcut.
+        assertEquals(Glyph.PAUSE, icon("Pause").glyph)
+    }
+
+    @Test fun compactAudioAndSubtitleIconsOpenSettingsOnTheirList() {
+        var settings = 0
+        controller.onMore = { settings++; controller.compact(false) }
+        controller.compact(true)
+        assertTrue(buttons().none { it.text.toString() == "Audio" })
+
+        icon("Subtitles").performClick()
+        idle()
+        assertEquals(1, settings)
+        assertTrue("Start playback to choose subtitles." in shown())
+        // Settings shows its own labelled buttons; the quick icons step aside.
+        assertTrue(buttons().none { it.contentDescription == "Subtitles" })
+        tap("Audio")
+        assertTrue("Start playback to choose an audio track." in shown())
     }
 }

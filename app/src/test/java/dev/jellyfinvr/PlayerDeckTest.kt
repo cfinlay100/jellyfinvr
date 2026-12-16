@@ -46,25 +46,32 @@ class PlayerDeckTest {
         (0 until root.childCount).flatMap { views(root.getChildAt(it)) } else listOf(root)
 
     private fun visible() = views(frame).filterIsInstance<Button>().filter { it.isShown }
+    private fun Button.label() = contentDescription?.toString() ?: text.toString()
     private fun tap(label: String) {
-        visible().single { it.text == label }.performClick()
+        visible().single { it.label() == label }.performClick()
         main.idle()
     }
 
     @Test fun compactKeepsTransportAndPagesReachable() {
-        assertEquals(listOf("Back", "−10 s", "Play", "+10 s", "More", "Hide"), visible().map { it.text })
+        assertEquals(listOf("Back", "Hide", "−10 s", "Play", "+10 s", "Audio", "Subtitles", "More"), visible().map { it.label() })
         tap("More")
         tap("Audio")
         tap("Cinema")
         assertTrue(room.isShown)
         tap("Screen")
         assertTrue(screen.isShown)
-        tap("Done")
+        tap("Close settings")
         assertFalse(room.isShown)
         tap("Hide")
         assertEquals(listOf(true), changes)
         tap("Back")
         assertTrue(left)
+    }
+
+    @Test fun compactTrackButtonsGoStraightToTheirChooser() {
+        tap("Audio")
+        assertTrue(visible().any { it.text == "Done" })
+        assertTrue(views(deck).filterIsInstance<TextView>().any { it.isShown && it.text.startsWith("Start playback to choose") })
     }
 
     @Test fun labExposesSourceControlsRightAway() {
@@ -80,16 +87,42 @@ class PlayerDeckTest {
         tap("More")
         main.idleFor(Duration.ofSeconds(10))
         assertTrue(changes.isEmpty())
-        tap("Done")
+        tap("Close settings")
         main.idleFor(Duration.ofSeconds(6))
         assertEquals(listOf(true), changes)
         playback.onPlaying(false)
         main.idleFor(Duration.ofSeconds(10))
-        assertEquals(listOf(true, false), changes)
+        assertEquals(listOf(true), changes)
         playback.onPlaying(true)
         deck.exit()
         main.idleFor(Duration.ofSeconds(10))
+        assertEquals(listOf(true), changes)
+    }
+
+    @Test fun grabbingHoldsControlsUntilReleased() {
+        playback.onPlaying(true)
+        deck.setGrabbing(true)
+        main.idleFor(Duration.ofSeconds(10))
+        assertTrue(changes.isEmpty())
+        deck.setGrabbing(false)
+        main.idleFor(Duration.ofSeconds(6))
+        assertEquals(listOf(true), changes)
+    }
+
+    @Test fun playbackEndingOrFailingRestoresControls() {
+        playback.onPlaying(true)
+        main.idleFor(Duration.ofSeconds(6))
+        playback.onPlaying(false)
+        playback.onAttention()
         assertEquals(listOf(true, false), changes)
+    }
+
+    @Test fun quickPauseAndResumeDoNotRevealTheBar() {
+        playback.onPlaying(true)
+        main.idleFor(Duration.ofSeconds(6))
+        playback.onPlaying(false)
+        playback.onPlaying(true)
+        assertEquals(listOf(true), changes)
     }
 
     private fun touch(view: View, action: Int, x: Float) {
@@ -153,7 +186,7 @@ class PlayerDeckTest {
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun compactFitsTopThirdOfPanel() {
+    @Test fun compactKeepsLargeTargetsInAShortBar() {
         fun snapshot(name: String) {
             frame.measure(View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY))
@@ -165,8 +198,13 @@ class PlayerDeckTest {
             file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
             image.recycle()
         }
+        val timeline = views(deck).filterIsInstance<SeekBar>().single { it.isShown }.parent as Timeline
+        timeline.update(3_675_000L, 8_107_000L)
         snapshot("compact")
-        assertTrue(deck.height in 150..240)
+        val clocks = views(timeline).filterIsInstance<TextView>()
+        assertEquals(listOf("1:01:15", "2:15:07"), clocks.map { it.text.toString() })
+        assertTrue(clocks.all { it.layout.getLineEnd(0) == it.text.length && it.layout.getLineWidth(0) <= it.width })
+        assertTrue(deck.height in 150..260)
         assertTrue(visible().all { it.height >= 76 })
         tap("More")
         snapshot("settings")

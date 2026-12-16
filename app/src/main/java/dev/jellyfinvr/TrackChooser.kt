@@ -1,8 +1,6 @@
 package dev.jellyfinvr
 
 import android.content.Context
-import android.content.res.ColorStateList
-import android.graphics.Color
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.RelativeSizeSpan
@@ -72,7 +70,10 @@ internal class TrackChooser(
             addView(TextView(context).apply {
                 text = if (state.kind == TrackKind.AUDIO) "Audio" else "Subtitles"
                 textSize = 20f
-                setTextColor(TEAL)
+                typeface = DeckStyle.MEDIUM
+                letterSpacing = 0.02f
+                setTextColor(DeckStyle.CYAN)
+                setPadding(dp(8), 0, 0, 0)
                 maxLines = 1
             }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.2f))
             if (state.kind == TrackKind.SUBTITLE && state.playing) {
@@ -81,7 +82,7 @@ internal class TrackChooser(
                     addView(TextView(context).apply {
                         text = "Subtitle delay needs mpv"
                         textSize = 17f
-                        setTextColor(MUTED)
+                        setTextColor(DeckStyle.MUTED)
                         maxLines = 1
                     }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 3f))
                 } else {
@@ -101,8 +102,8 @@ internal class TrackChooser(
         addView(TextView(context).apply {
             this.text = text
             textSize = 18f
-            setTextColor(MUTED)
-            setPadding(dp(4), dp(8), dp(4), dp(8))
+            setTextColor(DeckStyle.MUTED)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
         })
     }
 
@@ -139,17 +140,11 @@ internal class TrackChooser(
             label.setSpan(RelativeSizeSpan(0.78f), start, label.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         addView(Button(context).apply {
+            styled(entry.selected)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
             text = label
-            textSize = TEXT_SP
-            isAllCaps = false
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
-            minHeight = dp(ROW_DP)
-            minimumHeight = minHeight
-            minWidth = 0
-            minimumWidth = 0
-            setTextColor(Color.WHITE)
-            backgroundTintList = ColorStateList.valueOf(if (entry.selected) ACTIVE else IDLE)
             isEnabled = entry.enabled
             alpha = if (entry.enabled) 1f else 0.45f
             contentDescription = listOf(entry.title, entry.detail, if (entry.selected) "selected" else null)
@@ -161,27 +156,30 @@ internal class TrackChooser(
 
     private fun LinearLayout.tap(label: String, weight: Float, selected: Boolean = false, action: () -> Unit) {
         addView(Button(context).apply {
+            styled(selected)
             text = label
-            textSize = TEXT_SP
-            isAllCaps = false
             maxLines = 1
-            minHeight = dp(ROW_DP)
-            minimumHeight = minHeight
-            minWidth = 0
-            minimumWidth = 0
-            setTextColor(Color.WHITE)
-            backgroundTintList = ColorStateList.valueOf(if (selected) ACTIVE else IDLE)
             setOnClickListener { action() }
         }, LayoutParams(0, LayoutParams.WRAP_CONTENT, weight).apply { setMargins(dp(2), 0, dp(2), 0) })
+    }
+
+    /** Same rounded, hover-lit buttons as the rest of the deck. */
+    private fun Button.styled(selected: Boolean) {
+        theatreButton()
+        backgroundTintList = theatreTint(if (selected) DeckStyle.CYAN_DEEP else DeckStyle.SURFACE)
+        textSize = TEXT_SP
+        typeface = DeckStyle.MEDIUM
+        isAllCaps = false
+        minHeight = dp(ROW_DP)
+        minimumHeight = minHeight
+        minWidth = 0
+        minimumWidth = 0
+        setTextColor(DeckStyle.TEXT)
     }
 
     companion object {
         const val COLUMNS = 3
         private const val TEXT_SP = 19f
         private const val ROW_DP = 72
-        private val IDLE = Color.rgb(38, 63, 86)
-        private val ACTIVE = Color.rgb(0, 122, 110)
-        private val TEAL = Color.rgb(114, 234, 221)
-        private val MUTED = Color.rgb(196, 204, 212)
     }
 }

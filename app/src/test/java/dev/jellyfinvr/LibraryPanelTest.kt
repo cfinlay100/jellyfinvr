@@ -161,6 +161,17 @@ class LibraryPanelTest {
         assertTrue("heading", texts().any { it.text == "Continue watching" && it.textSize > 28f })
     }
 
+    @Test fun homeActionsResumeTheFilmOrStartTheNextEpisodeDirectly() {
+        homeRoutes()
+        val plays = mutableListOf<Pair<String, Boolean>>()
+        open(onPlay = { title, resume -> plays.add(title.name to resume) })
+        waitFor("home actions") { find("Resume") != null && find("Play") != null }
+        assertNotNull(find("1h 20m left"))
+        click("Resume")
+        click("Play")
+        assertEquals(listOf("Signal" to true, "Harbour Lights" to false), plays)
+    }
+
     @Test fun homeHandlesEmptyAndFailingShelves() {
         routes["/UserItems/Resume"] = { "500" }
         routes["/Shows/NextUp"] = { items() }

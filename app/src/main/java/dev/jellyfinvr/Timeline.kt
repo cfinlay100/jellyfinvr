@@ -1,7 +1,10 @@
 package dev.jellyfinvr
 
 import android.content.Context
-import android.graphics.Color
+import android.graphics.drawable.ClipDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.graphics.drawable.StateListDrawable
 import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -17,13 +20,15 @@ internal class Timeline(context: Context, private val seek: (Long) -> Unit) : Li
 
     init {
         gravity = Gravity.CENTER_VERTICAL
-        addView(position)
-        addView(slider, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        addView(length)
+        position.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        length.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        position.setTextColor(DeckStyle.TEXT)
+        length.setTextColor(DeckStyle.MUTED)
+        addView(position, LayoutParams(dp(CLOCK_DP), LayoutParams.WRAP_CONTENT))
+        addView(slider, LayoutParams(0, dp(SLIDER_DP), 1f))
+        addView(length, LayoutParams(dp(CLOCK_DP), LayoutParams.WRAP_CONTENT))
         slider.max = 10_000
-        val brass = android.content.res.ColorStateList.valueOf(Color.rgb(239, 188, 117))
-        slider.thumbTintList = brass
-        slider.progressTintList = brass
+        styleSlider()
         slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
                 if (fromUser && duration > 0) {
@@ -40,10 +45,45 @@ internal class Timeline(context: Context, private val seek: (Long) -> Unit) : Li
         update(0, 0)
     }
 
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
+    /** A thick rounded track with a cyan fill; the knob shows a bright rim while aimed at. */
+    private fun styleSlider() {
+        fun bar(color: Int) = GradientDrawable().apply {
+            cornerRadius = dp(TRACK_DP).toFloat()
+            setColor(color)
+        }
+        slider.progressDrawable = LayerDrawable(arrayOf(bar(DeckStyle.TRACK),
+            ClipDrawable(bar(DeckStyle.CYAN), Gravity.START, ClipDrawable.HORIZONTAL))).apply {
+            setId(0, android.R.id.background)
+            setId(1, android.R.id.progress)
+        }
+        slider.minHeight = dp(TRACK_DP)
+        slider.maxHeight = dp(TRACK_DP)
+        // Every state is the same size so the knob never shifts; a thinner ink rim reads as larger.
+        fun knob(fill: Int, rim: Int, rimDp: Int) = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setSize(dp(KNOB_DP), dp(KNOB_DP))
+            setColor(fill)
+            setStroke(dp(rimDp), rim)
+        }
+        slider.thumb = StateListDrawable().apply {
+            addState(intArrayOf(-android.R.attr.state_enabled), knob(DeckStyle.MUTED, DeckStyle.INK, 9))
+            addState(intArrayOf(android.R.attr.state_pressed), knob(DeckStyle.CYAN_BRIGHT, DeckStyle.CYAN, 3))
+            addState(intArrayOf(android.R.attr.state_hovered), knob(DeckStyle.CYAN, DeckStyle.CYAN_BRIGHT, 3))
+            addState(intArrayOf(), knob(DeckStyle.CYAN, DeckStyle.INK, 7))
+        }
+        slider.splitTrack = false
+        slider.background = null
+        slider.setPadding(dp(KNOB_DP / 2 + 2), 0, dp(KNOB_DP / 2 + 2), 0)
+    }
+
     private fun clock() = TextView(context).apply {
-        textSize = 20f
-        setTextColor(Color.WHITE)
-        typeface = android.graphics.Typeface.MONOSPACE
+        textSize = 19f
+        typeface = DeckStyle.MEDIUM
+        // Tabular figures keep the clock from jittering as it counts.
+        fontFeatureSettings = "tnum"
+        maxLines = 1
     }
 
     private fun target() = (duration.toDouble() * slider.progress / slider.max).toLong()
@@ -57,6 +97,13 @@ internal class Timeline(context: Context, private val seek: (Long) -> Unit) : Li
         length.text = if (duration > 0) formatTime(duration) else "--:--"
         slider.progress = if (duration > 0)
             (currentMs.coerceIn(0, duration).toDouble() / duration * slider.max).toInt() else 0
+    }
+
+    private companion object {
+        const val CLOCK_DP = 88
+        const val SLIDER_DP = 56
+        const val TRACK_DP = 8
+        const val KNOB_DP = 32
     }
 }
 
