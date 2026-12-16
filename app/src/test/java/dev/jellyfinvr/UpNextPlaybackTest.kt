@@ -189,6 +189,32 @@ class UpNextPlaybackTest {
         assertFalse(shown().any { it.startsWith("Up next") })
     }
 
+    @Test fun chaptersListSeeksAndClosesWithBack() {
+        extras[first.id] = PlaybackController.Extras(emptyList(), null,
+            listOf(Chapter("Opening", 0), Chapter("Heist", 754_000), Chapter("", 2_000_000)))
+        open(first)
+        val engine = engines.single()
+        engine.onTime(800_000, 3_600_000, false)
+        tap("Chapters")
+        assertTrue(buttons().containsAll(listOf("00:00   Opening", "12:34   Heist", "33:20   Chapter 3")))
+        fun lit() = views().filterIsInstance<Button>().filter { it.isShown && it.text.contains("   ") }
+            .single { it.backgroundTintList!!.defaultColor == DeckStyle.CYAN_DEEP }.text.toString()
+        assertEquals("12:34   Heist", lit())
+        engine.onTime(2_100_000, 3_600_000, false)
+        assertEquals("33:20   Chapter 3", lit())
+                tap("33:20   Chapter 3")
+        assertEquals(listOf(2_000_000L), engine.seeks)
+        assertFalse("12:34   Heist" in buttons())
+
+        tap("Chapters")
+        assertTrue(controller.dismissPopup())
+        assertFalse("12:34   Heist" in buttons())
+
+        // A title without chapters hides the button.
+        controller.lab(demo = false)
+        assertFalse("Chapters" in buttons())
+    }
+
     @Test fun losingFocusStopsTheCountdown() {
         extras[first.id] = PlaybackController.Extras(emptyList(), second)
         open(first)
@@ -246,7 +272,8 @@ class UpNextPlaybackTest {
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test fun promptsFitTheCompactBar() {
-        extras[first.id] = PlaybackController.Extras(listOf(Segment(Segment.Kind.INTRO, 5_000, 90_000)), second)
+        extras[first.id] = PlaybackController.Extras(listOf(Segment(Segment.Kind.INTRO, 5_000, 90_000)), second,
+            listOf(Chapter("Cold open", 0), Chapter("Titles", 95_000), Chapter("The long night", 1_204_000), Chapter("", 3_100_000)))
         controller.compact(true)
         // Native graphics doesn't treat the shared test surface as valid.
         val reader = android.media.ImageReader.newInstance(64, 64, android.graphics.PixelFormat.RGBA_8888, 2)
@@ -257,6 +284,9 @@ class UpNextPlaybackTest {
         snapshot("skip-intro")
         engines.single().onEnded()
         snapshot("up-next")
+        controller.compact(false)
+        tap("Chapters")
+        snapshot("chapters")
         val text = views().filterIsInstance<TextView>().single { it.isShown && it.text.startsWith("Up next") }
         assertEquals(2, text.lineCount)
         assertTrue(text.layout.getLineEnd(1) == text.text.length)

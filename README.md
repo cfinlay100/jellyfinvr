@@ -29,6 +29,7 @@ Standalone Quest 3 client for Jellyfin. This test build includes a floating libr
 - When Jellyfin has intro or credits markers for a title (Jellyfin 10.10 media segments), **Skip intro** or **Skip credits** appears on the bar while they play. Credits that run to the end of an episode offer **Next episode** instead.
 - When an episode ends, the bar counts down ten seconds to the next one. Choose **Play now** or **Cancel**. **Back** or **Replay** also stops the countdown. The next episode starts from its own resume point.
 - The skip arrows default to 10 seconds. Under **More → Playback**, tap **Skip back** or **Skip forward** to cycle through 5, 10, 15, 30 and 60 seconds. Both are saved.
+- When a title has chapters, **More → Playback → Chapters** lists them with their start times and highlights the one playing. Select one to jump there. B/Y closes the list.
 - Drag the timeline to seek. Slower and Faster adjust playback between 0.25× and 3×. Tap the speed to return to 1×.
 - Open **Audio** or **Subtitles** to choose a track by language and format. A check mark shows the current selection. Choose **Off** to hide subtitles. In mpv, adjust subtitle delay in 0.1 or 0.5 second steps and tap the value to reset it. When switching players on the same title, the app tries to match your selection.
 - Under **More → Cinema**, choose **Passthrough**, **Void** or **Cinema**. In Cinema, drag **House lights** to set the auditorium brightness. Release to apply and save it. The movie brightness stays unchanged. The browser always uses passthrough. If the cinema fails to load, the app switches to Void.
@@ -80,7 +81,7 @@ After pressing Stop, run `python3 scripts/measurements.py`. The last 12 playback
 ## Local simulation
 
 - Run `python3 -B -m unittest discover -s scripts` and `./gradlew :app:testDebugUnitTest`. The Android view tests use API 34 and generate sample panels under `app/build/reports/panels`.
-- The real-server test is opt-in. Install Docker and pull the pinned image with `docker pull jellyfin/jellyfin@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771`. Run `python3 scripts/fixture.py` to start a disposable server on loopback, generate a synthetic movie and two episodes, exercise the client and remove the container.
+- The real-server test is opt-in. Install Docker and pull the pinned image with `docker pull jellyfin/jellyfin@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771`. Run `python3 scripts/fixture.py` to start a disposable server on loopback, generate a synthetic movie with two chapters and two episodes, exercise the client and remove the container.
 - These tests cannot reproduce tracking, controller input, native video decoding or headset thermals.
 
 ## Distribution

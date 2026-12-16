@@ -396,4 +396,27 @@ class JellyfinClientTest {
         assertNull(client.nextEpisode(account, listed.copy(seriesId = null)))
         assertEquals(4, server.requestCount)
     }
+
+    @Test fun chaptersComeFromTheItemInTimeOrder() {
+        server.enqueue(page("""{"Id":"$episodeId","Name":"x","Type":"Episode","Chapters":[
+            {"Name":"Finale","StartPositionTicks":37250000000},
+            {"Name":" Opening ","StartPositionTicks":0},
+            {"Name":null,"StartPositionTicks":7540000000},
+            {"Name":"Duplicate","StartPositionTicks":7540000000},
+            {"Name":"Broken"}]}"""))
+        assertEquals(
+            listOf(Chapter("Opening", 0), Chapter("", 754_000), Chapter("Finale", 3_725_000)),
+            client.chapters(account, episodeId),
+        )
+        val sent = server.takeRequest()
+        assertEquals("/jellyfin/Items", sent.requestUrl!!.encodedPath)
+        assertEquals(episodeId, sent.query("ids"))
+        assertEquals("Chapters", sent.query("fields"))
+        assertEquals(userId, sent.query("userId"))
+
+        server.enqueue(page("""{"Id":"$episodeId","Name":"x","Type":"Episode"}"""))
+        assertEquals(emptyList<Chapter>(), client.chapters(account, episodeId))
+        server.enqueue(page())
+        assertEquals(emptyList<Chapter>(), client.chapters(account, episodeId))
+    }
 }

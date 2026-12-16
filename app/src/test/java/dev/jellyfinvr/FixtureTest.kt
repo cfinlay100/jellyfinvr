@@ -20,6 +20,7 @@ class FixtureTest {
         val http = OkHttpClient.Builder().followRedirects(false).build()
         try {
             val movie = api.list(a, "movies").single { it.name == "Signal" }
+            assertEquals(listOf(Chapter("Opening", 0), Chapter("Heist", 120_000)), api.chapters(a, movie.id))
             val series = api.list(a, "series").first()
             val season = api.list(a, "children", series.id).first()
             val episodes = api.list(a, "children", season.id)

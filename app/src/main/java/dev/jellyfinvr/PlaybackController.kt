@@ -50,10 +50,11 @@ class PlaybackController(private val activity: Activity) {
         Extras(
             runCatching { client.segments(account, title.id) }.getOrDefault(emptyList()),
             runCatching { client.nextEpisode(account, title) }.getOrNull(),
+            runCatching { client.chapters(account, title.id) }.getOrDefault(emptyList()),
         )
     }
 
-    internal data class Extras(val segments: List<Segment>, val next: Title?)
+    internal data class Extras(val segments: List<Segment>, val next: Title?, val chapters: List<Chapter> = emptyList())
 
     private val handler = Handler(Looper.getMainLooper())
     private var extrasFor: String? = null
@@ -132,6 +133,12 @@ class PlaybackController(private val activity: Activity) {
     private lateinit var promptText: TextView
     private lateinit var promptAction: Button
     private lateinit var promptCancel: Button
+    private lateinit var chaptersButton: Button
+    /** The chapter list under the settings rows, shown while [chaptersOpen]. */
+    private lateinit var chapterList: LinearLayout
+    private var chaptersOpen = false
+    /** The chapter highlighted in the open list. */
+    private var shownChapter = -1
     private var remote = false
     /** Tracks the current engine last reported; empty until it has loaded a source. */
     private var tracks = TrackList()
@@ -308,6 +315,7 @@ class PlaybackController(private val activity: Activity) {
                     button("Faster") { changeSpeed(PlaybackUi.faster(speed)) }
                     audioButton = button("Audio") { toggleChooser(TrackKind.AUDIO) }
                     subtitleButton = button("Subtitles", 1.2f) { toggleChooser(TrackKind.SUBTITLE) }
+                    chaptersButton = button("Chapters", 1.1f) { toggleChapters() }
                     button("Stop") { stop() }
                 }
                 options.setPadding(0, dp(6), 0, 0)
@@ -324,6 +332,12 @@ class PlaybackController(private val activity: Activity) {
                 skipRow.setPadding(0, dp(6), 0, 0)
                 showSkips()
                 addView(chooser)
+                chapterList = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    visibility = View.GONE
+                    setPadding(0, dp(6), 0, 0)
+                }
+                addView(chapterList)
                 addView(notice)
                 addView(status)
             })
@@ -339,6 +353,7 @@ class PlaybackController(private val activity: Activity) {
         compact = enabled
         closeVolume()
         if (enabled && chooser.state != null) closeChooser()
+        if (enabled && chaptersOpen) closeChapters()
         for (quick in listOf(more, quickAudio, quickSubtitles)) quick.visibility = if (enabled) View.VISIBLE else View.GONE
         sources.visibility = if (enabled) View.GONE else View.VISIBLE
         options.visibility = sources.visibility
@@ -362,6 +377,7 @@ class PlaybackController(private val activity: Activity) {
         if (extrasFor == title.id) return
         extrasFor = title.id
         titleExtras = Extras(emptyList(), null)
+        if (built) refreshButtons()
         val provider = extras
         thread(name = "title-extras", isDaemon = true) {
             val found = try {
@@ -372,6 +388,7 @@ class PlaybackController(private val activity: Activity) {
             activity.runOnUiThread {
                 if (found != null && !closed && extrasFor == title.id && selection?.title?.id == title.id) {
                     titleExtras = found
+                    refreshButtons()
                     // A title can end before its extras arrive.
                     if (ended) offerNext() else showPrompt()
                 }
@@ -637,6 +654,7 @@ class PlaybackController(private val activity: Activity) {
         lastDurationMs = durationMs
         timeline.update(positionMs, PlaybackUi.duration(durationMs, selection?.title?.durationMs ?: 0, compat))
         if (titleExtras.segments.isNotEmpty() || shownSegment != null) showPrompt()
+        if (chaptersOpen) highlightChapter()
         running = !paused && !ended && !failureShown
         if (!ended && !failureShown) playButton.show(if (paused) Glyph.PLAY else Glyph.PAUSE)
     }
@@ -724,6 +742,10 @@ class PlaybackController(private val activity: Activity) {
         media3Button.selected(!mpvPreferred)
         mpvButton.selected(mpvPreferred)
         compatButton.visibility = if (selection != null && compatibility != null) View.VISIBLE else View.GONE
+        val chapters = selection != null && titleExtras.chapters.isNotEmpty()
+        chaptersButton.visibility = if (chapters) View.VISIBLE else View.GONE
+        if (!chapters && chaptersOpen) closeChapters()
+        chaptersButton.selected(chaptersOpen)
         compatButton.selected(compat)
         compatButton.text = if (compat) "Compatibility ✓" else "Compatibility"
         speedButton.text = PlaybackUi.speedLabel(speed)
@@ -789,6 +811,7 @@ class PlaybackController(private val activity: Activity) {
         when {
             quickVolume.open -> closeVolume()
             chooser.state != null && chooser.isShown -> closeChooser()
+            chaptersOpen && chapterList.isShown -> closeChapters()
             else -> return false
         }
         return true
@@ -805,7 +828,67 @@ class PlaybackController(private val activity: Activity) {
         toggleChooser(kind)
     }
 
+    private fun toggleChapters() {
+        if (chaptersOpen) {
+            closeChapters()
+            return
+        }
+        if (chooser.state != null) closeChooser()
+        chaptersOpen = true
+        showChapters()
+        panel.post { panel.smoothScrollTo(0, transport.top) }
+    }
+
+    private fun showChapters() {
+        chapterList.removeAllViews()
+        val chapters = titleExtras.chapters
+        val current = ChapterUi.current(chapters, lastPositionMs)
+        shownChapter = current
+        chapters.forEachIndexed { index, chapter ->
+            chapterList.addView(Button(activity).apply {
+                theatreButton()
+                backgroundTintList = theatreTint(if (index == current) ACTIVE else IDLE)
+                setTextColor(DeckStyle.TEXT)
+                textSize = 20f
+                typeface = DeckStyle.MEDIUM
+                isAllCaps = false
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(dp(24), 0, dp(24), 0)
+                text = ChapterUi.label(chapter, index)
+                setOnClickListener {
+                    scrub(chapter.startMs)
+                    closeChapters()
+                }
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(72)))
+        }
+        chapterList.visibility = View.VISIBLE
+        status.visibility = View.GONE
+        refreshButtons()
+    }
+
+    /** Follows playback and seeks while the list is open, keeping its scroll position. */
+    private fun highlightChapter() {
+        val current = ChapterUi.current(titleExtras.chapters, lastPositionMs)
+        if (current == shownChapter) return
+        shownChapter = current
+        for (index in 0 until chapterList.childCount) {
+            chapterList.getChildAt(index).backgroundTintList = theatreTint(if (index == current) ACTIVE else IDLE)
+        }
+    }
+
+    private fun closeChapters() {
+        chaptersOpen = false
+        chapterList.removeAllViews()
+        chapterList.visibility = View.GONE
+        status.visibility = if (compact) View.GONE else View.VISIBLE
+        chaptersButton.backgroundTintList = theatreTint(IDLE)
+        panel.post { panel.smoothScrollTo(0, 0) }
+    }
+
     private fun toggleChooser(kind: TrackKind) {
+        if (chaptersOpen) closeChapters()
         if (chooser.state?.kind == kind) {
             closeChooser()
             return
@@ -903,6 +986,15 @@ class PlaybackController(private val activity: Activity) {
         const val SKIP_DP = 92
         const val PLAY_DP = 112
     }
+}
+
+/** Chapter list labels and the chapter playing now. */
+internal object ChapterUi {
+    /** Index of the last chapter starting at or before [positionMs], or -1 before the first. */
+    fun current(chapters: List<Chapter>, positionMs: Long): Int = chapters.indexOfLast { it.startMs <= positionMs }
+
+    fun label(chapter: Chapter, index: Int): String =
+        formatTime(chapter.startMs) + "   " + chapter.name.ifBlank { "Chapter ${index + 1}" }
 }
 
 /** Intro and credits skipping and next-episode autoplay. */

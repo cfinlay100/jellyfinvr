@@ -16,6 +16,9 @@ data class Title(
     val seriesId: String? = null,
 )
 
+/** A named point in a title the viewer can jump to. */
+data class Chapter(val name: String, val startMs: Long)
+
 /** A part of a title the viewer may want to skip, from the server's media segments. */
 data class Segment(val kind: Kind, val startMs: Long, val endMs: Long) {
     enum class Kind { INTRO, OUTRO }

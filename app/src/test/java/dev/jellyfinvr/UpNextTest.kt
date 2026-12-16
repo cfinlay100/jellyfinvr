@@ -44,3 +44,21 @@ class UpNextTest {
         assertEquals("Up next: S1:E1\nStarting in 5 s", UpNext.countdownLabel(episode("S1:E1", name = ""), 5))
     }
 }
+
+class ChapterUiTest {
+    private val chapters = listOf(Chapter("Opening", 0), Chapter("", 754_000), Chapter("Finale", 3_725_000))
+
+    @Test fun currentIsTheLastChapterStarted() {
+        assertEquals(0, ChapterUi.current(chapters, 0))
+        assertEquals(0, ChapterUi.current(chapters, 753_999))
+        assertEquals(1, ChapterUi.current(chapters, 754_000))
+        assertEquals(2, ChapterUi.current(chapters, 9_000_000))
+        assertEquals(-1, ChapterUi.current(listOf(Chapter("Late", 5_000)), 0))
+    }
+
+    @Test fun labelsShowTimeAndFallBackToANumber() {
+        assertEquals("00:00   Opening", ChapterUi.label(chapters[0], 0))
+        assertEquals("12:34   Chapter 2", ChapterUi.label(chapters[1], 1))
+        assertEquals("1:02:05   Finale", ChapterUi.label(chapters[2], 2))
+    }
+}

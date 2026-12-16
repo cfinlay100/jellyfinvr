@@ -233,6 +233,22 @@ class JellyfinClient(server: String, val deviceId: String) {
         }.sortedBy { it.startMs }
     }
 
+    /** The chapters of item [id] in time order, or an empty list when it has none. */
+    fun chapters(account: Account, id: String): List<Chapter> {
+        val url = url("Items").newBuilder()
+            .addQueryParameter("userId", account.userId)
+            .addQueryParameter("ids", itemId(id))
+            .addQueryParameter("fields", "Chapters")
+            .build()
+        val items = parse(call(get(url), account), JSONObject::class.java).optJSONArray("Items") ?: throw unexpected()
+        val chapters = items.optJSONObject(0)?.optJSONArray("Chapters") ?: return emptyList()
+        return (0 until chapters.length()).mapNotNull { index ->
+            val json = chapters.optJSONObject(index) ?: return@mapNotNull null
+            val start = (json.long("StartPositionTicks") ?: return@mapNotNull null) / TICKS_PER_MS
+            if (start < 0) null else Chapter(json.string("Name")?.trim().orEmpty(), start)
+        }.sortedBy { it.startMs }.distinctBy { it.startMs }
+    }
+
     /** The episode after [episode] in its series, or null for the last one or a non-episode. */
     fun nextEpisode(account: Account, episode: Title): Title? {
         if (episode.type != "Episode") return null
