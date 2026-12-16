@@ -20,11 +20,14 @@ class MpvEngine(
     /** Library originals must decode in hardware; a CPU fallback fails so the server converts. */
     private val hardwareOnly: Boolean = false,
 ) : Engine {
+    @Volatile private var sidecars = emptyList<SubtitleFile>()
+    override fun attachSubtitles(files: List<SubtitleFile>) { sidecars = files }
     @Volatile override var onAspect: (Float) -> Unit = {}
     @Volatile override var onTime: (Long, Long, Boolean) -> Unit = { _, _, _ -> }
     @Volatile override var onEnded: () -> Unit = {}
     @Volatile override var onFailed: (PlaybackFailure) -> Unit = {}
     @Volatile override var onTracks: (TrackList) -> Unit = {}
+    @Volatile override var onFrameRate: (Float) -> Unit = {}
     /** libmpv applies `sub-delay` inside its own renderer, so PGS and ASS stay native. */
     override val canDelaySubtitles = true
     override val canDelayAudio = true
@@ -47,6 +50,14 @@ class MpvEngine(
     private var lastAspect: Float? = null
     /** Worker thread: the software fallback was already reported for this load. */
     private var softwareRejected = false
+    /** Worker thread: the rate last sent to [onFrameRate] for this load. */
+    private var frameRate: Float? = null
+    /** Worker thread: a measured rate seen once; it is sent if the next sample agrees. */
+    private var pendingRate: Float? = null
+    /** Worker thread: the selected video track's Dolby Vision profile, if any. */
+    private var dolbyVision: Int? = null
+    /** Worker thread: an unsafe Dolby Vision stream was already refused for this load. */
+    private var visionRejected = false
     /** Worker thread: the list last sent to [onTracks] for this load, to skip repeats. */
     private var lastTracks: TrackList? = null
     @Volatile private var loadGeneration = 0L
@@ -65,8 +76,15 @@ class MpvEngine(
                             metrics?.ready()
                             playbackState = "Playing"
                             beginReport()
+                            player?.let { checkDolbyVision(it) }
                             player?.let { collectMetrics(it) }
-                            player?.let { publishTracks(it) }
+                            player?.let { mpv ->
+                                sidecars.forEach { file ->
+                                    runCatching { mpv.command("sub-add", file.file.absolutePath, "auto",
+                                        file.label, file.language ?: "") }
+                                }
+                                publishTracks(mpv)
+                            }
                         }
                         MPV.mpvEvent.MPV_EVENT_PLAYBACK_RESTART -> {
                             seeking = false
@@ -174,6 +192,10 @@ class MpvEngine(
         lastAspect = null
         lastTracks = null
         softwareRejected = false
+        frameRate = null
+        pendingRate = null
+        dolbyVision = null
+        visionRejected = false
         loadGeneration++
         require(surface.isValid) { "Playback surface is no longer valid" }
         val source = localSource(uri)
@@ -410,11 +432,69 @@ class MpvEngine(
                 "mediacodec-copy" -> PlaybackMetrics.Hardware.MEDIACODEC_COPY
                 else -> PlaybackMetrics.Hardware.OTHER
             })
+            active.presentation(count("vo-delayed-frame-count"), count("mistimed-frame-count"))
+            fun text(name: String) = runCatching { mpv.getPropertyString(name) }.getOrNull()
+            active.videoFormat(MediaNames.codec(text("video-format")),
+                number("video-params/w")?.toInt(), number("video-params/h")?.toInt())
+            val source = VideoColor.mpvTransfer(text("video-params/gamma"))
+            active.colour(source, VideoColor.mpvPrimaries(text("video-params/primaries")), dolbyVision,
+                VideoColor.mpvTransfer(text("video-target-params/gamma")),
+                VideoColor.mpvPrimaries(text("video-target-params/primaries")))
+            active.audioFormat(MediaNames.codec(text("audio-codec-name")), MediaNames.mpvEncoding(text("audio-out-params/format")))
+            // Profile 10 is only known safe once the decoded picture shows a regular transfer.
+            dolbyVision?.let { if (number("video-params/w") != null) rejectUnsafeVision(it, source) }
+            publishFrameRate(number("container-fps"), number("estimated-vf-fps"))
             active.sample(number("avsync")?.times(1000))
             publishAspect(mpv)
         } else {
             active.sample()
         }
+    }
+
+    /** Worker thread, once the file has loaded: notes the selected video track's Dolby Vision profile. */
+    private fun checkDolbyVision(mpv: MPV) {
+        dolbyVision = runCatching { mpvDolbyVisionProfile(mpvEntries(mpv.getPropertyNode("track-list"))) }.getOrNull()
+        // Profiles 1, 3 and 5 are wrong whatever the picture says, so stop before it shows.
+        dolbyVision?.takeIf { it != 10 }?.let { rejectUnsafeVision(it, null) }
+    }
+
+    /**
+     * vo=gpu does not apply Dolby Vision reshaping, and MediaCodec frames carry no reshaping
+     * data, so a stream without a compatible base layer would play green and purple. Fail it
+     * as a decoder problem instead, so the server can convert it.
+     */
+    private fun rejectUnsafeVision(profile: Int, transfer: VideoColor.Transfer?) {
+        if (visionRejected || DolbyVision.hasCompatibleBaseLayer(profile, transfer)) return
+        visionRejected = true
+        lastError = "Dolby Vision profile $profile has no compatible base layer; use Compatibility"
+        runCatching { player?.setPropertyBoolean("pause", true) }
+        notify { onFailed(PlaybackFailure.DECODER) }
+    }
+
+    /**
+     * Worker thread. The container's rate is used when it has one; otherwise mpv's estimate
+     * from decoded frames, once two samples a second apart agree on a standard rate.
+     */
+    private fun publishFrameRate(container: Double?, estimated: Double?) {
+        val stream = FrameRates.normalize(container?.toFloat())
+        val fps: Float
+        val measured: Boolean
+        if (stream != null) {
+            fps = stream
+            measured = false
+        } else {
+            val estimate = FrameRates.normalize(estimated?.toFloat())?.takeIf { FrameRates.isStandard(it) } ?: return
+            if (pendingRate != estimate) {
+                pendingRate = estimate
+                return
+            }
+            fps = estimate
+            measured = true
+        }
+        if (fps == frameRate) return
+        frameRate = fps
+        metrics?.frameRate(fps, measured)
+        notify { onFrameRate(fps) }
     }
 
     private fun finishMetrics(reason: PlaybackMetrics.End) {
@@ -509,12 +589,21 @@ class MpvEngine(
             append("libmpv · $state · ${time}s / ${duration}s\n")
             val stream = streamStats(number("width")?.toInt(), number("height")?.toInt(),
                 number("video-bitrate"), number("demuxer-cache-duration"))
-            append("${text("video-format")} · $stream · hwdec ${text("hwdec-current")}\n")
-            append("fps ${decimal(number("estimated-vf-fps"))} · dropped ${text("frame-drop-count")}")
-            append(" · decoder dropped ${text("decoder-frame-drop-count")} · A/V ${decimal(number("avsync")?.times(1000))} ms\n")
-            append("audio ${text("aid")} (${text("audio-codec-name")}) · subtitles ${text("sid")} (native)\n")
-            append("source ${text("video-params/primaries")}/${text("video-params/gamma")} · ")
-            append(if (toneMapping) "SDR BT.709 tone mapping configured" else "SDR tone mapping options unavailable")
+            append("${text("video-format")} · $stream · ${fpsLabel(frameRate)} · hwdec ${text("hwdec-current")}\n")
+            append("decoded ${decimal(number("estimated-vf-fps"))} fps · dropped ${text("frame-drop-count")}")
+            append(" · decoder dropped ${text("decoder-frame-drop-count")} · late ${text("vo-delayed-frame-count")}")
+            append(" · A/V ${decimal(number("avsync")?.times(1000))} ms\n")
+            fun optional(name: String) = runCatching { mpv.getPropertyString(name) }.getOrNull()
+            append(HdrMapping.describe(VideoColor.mpvTransfer(optional("video-params/gamma")),
+                VideoColor.mpvPrimaries(optional("video-params/primaries")), dolbyVision,
+                VideoColor.mpvTransfer(optional("video-target-params/gamma")),
+                VideoColor.mpvPrimaries(optional("video-target-params/primaries")),
+                if (toneMapping) "mpv" else "mpv (target options unavailable)"))
+            append("\n")
+            val output = MediaNames.encodingLabel(MediaNames.mpvEncoding(optional("audio-out-params/format")))
+            append("audio ${text("aid")} ${text("audio-codec-name")} ${optional("audio-params/hr-channels") ?: "?"}")
+            append(" → $output ${optional("audio-out-params/hr-channels") ?: "?"}")
+            append(" ${decimal(number("audio-out-params/samplerate")?.div(1000))} kHz · subtitles ${text("sid")} (native)")
             lastError?.let { append("\n$it") }
         })
     }
@@ -591,6 +680,12 @@ internal fun mpvTracks(entries: List<Map<String, Any?>>): TrackList {
     }
     return TrackList(tracks.filter { it.kind == TrackKind.AUDIO }, tracks.filter { it.kind == TrackKind.SUBTITLE })
 }
+
+/** The Dolby Vision profile libmpv reports for the selected video track, if any. */
+internal fun mpvDolbyVisionProfile(entries: List<Map<String, Any?>>): Int? =
+    entries.firstOrNull { it["type"] == "video" && it["selected"] == true }
+        ?.let { (it["dolby-vision-profile"] as? Number)?.toInt() }
+        ?.takeIf { it in 1..20 }
 
 /** Classifies libmpv's `file_error` text; unknown errors are treated as a source problem. */
 internal fun mpvFailure(fileError: String?): PlaybackFailure {

@@ -76,7 +76,10 @@ class PlaybackMetricsTest {
     @Test fun unobservedCountersAndSyncStayExplicitlyUnknown() {
         val summary = metrics().snapshot()
         for (key in listOf("dropped_video_buffers", "rendered_video_buffers", "decoder_dropped_frames",
-            "peak_abs_av_offset_ms", "hwdec_last", "audio_output_channels_last", "display_aspect_last")) {
+            "peak_abs_av_offset_ms", "hwdec_last", "audio_output_channels_last", "display_aspect_last",
+            "video_frame_rate_last", "video_frame_rate_signal", "hdr_mapping_last", "dolby_vision_profile_last",
+            "audio_output_encoding_last", "skipped_video_buffers", "vo_delayed_frames", "paced_frame_intervals",
+            "frame_interval_rms_deviation_ms")) {
             assertTrue(key, summary.has(key) && summary.isNull(key))
         }
         assertEquals(0, summary.getInt("av_samples"))
@@ -188,8 +191,61 @@ class PlaybackMetricsTest {
             "phase_ms", "pause_events", "seek_events", "rebuffer_events", "state_timing", "samples", "av_samples",
             "peak_abs_av_offset_ms", "dropped_video_buffers", "decoder_dropped_frames", "rendered_video_buffers",
             "hwdec_last", "audio_source_channels_last", "audio_output_channels_last", "audio_output_sample_rate_last",
-            "display_aspect_last", "device_start", "device_last", "peak_thermal_status"), summary.keys().asSequence().toSet())
+            "display_aspect_last", "device_start", "device_last", "peak_thermal_status",
+            "video_codec_last", "video_width_last", "video_height_last", "video_frame_rate_last", "video_frame_rate_signal",
+            "video_source_transfer_last", "video_source_primaries_last", "video_output_transfer_last",
+            "video_output_primaries_last", "dolby_vision_profile_last", "hdr_mapping_last", "audio_source_codec_last",
+            "audio_output_encoding_last", "skipped_video_buffers", "max_consecutive_dropped_buffers", "vo_delayed_frames",
+            "mistimed_frames", "paced_frame_intervals", "frame_interval_rms_deviation_ms", "long_frame_intervals"),
+            summary.keys().asSequence().toSet())
+        assertEquals(1, summary.getInt("schema"))
         assertTrue(summary.isNull("audio_source_channels_last"))
         assertEquals(2, summary.getInt("audio_output_channels_last"))
+    }
+
+    @Test fun videoDiagnosticsKeepFixedValuesAndRejectNonsense() {
+        val run = metrics()
+        run.videoFormat("hevc", 3840, 2160)
+        run.videoFormat(null, 0, 99_999)
+        run.frameRate(23.976f, measured = false)
+        run.frameRate(Float.NaN, measured = true)
+        run.colour(VideoColor.Transfer.PQ, VideoColor.Primaries.BT2020, 8, null, null)
+        assertEquals("unverified", run.snapshot().getString("hdr_mapping_last"))
+        run.colour(null, null, 99, VideoColor.Transfer.SDR, VideoColor.Primaries.BT709)
+        run.audioFormat("truehd", "pcm_float")
+        val summary = run.snapshot()
+        assertEquals("hevc", summary.getString("video_codec_last"))
+        assertEquals(3840, summary.getInt("video_width_last"))
+        assertEquals(2160, summary.getInt("video_height_last"))
+        assertEquals(23.976, summary.getDouble("video_frame_rate_last"), 0.0)
+        assertEquals("stream", summary.getString("video_frame_rate_signal"))
+        assertEquals("pq", summary.getString("video_source_transfer_last"))
+        assertEquals("bt2020", summary.getString("video_source_primaries_last"))
+        assertEquals("sdr", summary.getString("video_output_transfer_last"))
+        assertEquals("bt709", summary.getString("video_output_primaries_last"))
+        assertEquals(8, summary.getInt("dolby_vision_profile_last"))
+        assertEquals("mapped", summary.getString("hdr_mapping_last"))
+        assertEquals("truehd", summary.getString("audio_source_codec_last"))
+        assertEquals("pcm_float", summary.getString("audio_output_encoding_last"))
+    }
+
+    @Test fun measuredFrameRateIsLabelledAndPacingKeepsTheLatestRunTotals() {
+        val run = metrics(PlaybackMetrics.Kind.MPV)
+        run.frameRate(25f, measured = true)
+        run.pacing(3, FramePacing.Snapshot(100, 4.8123, 2))
+        run.pacing(1, FramePacing.Snapshot(0, null, 0))
+        run.video(10, null, 100, baseline = true, skipped = 4)
+        run.video(12, null, 150, skipped = 7)
+        run.presentation(2, null)
+        run.presentation(5, null)
+        val summary = run.snapshot()
+        assertEquals("frame_timestamps", summary.getString("video_frame_rate_signal"))
+        assertEquals(3, summary.getInt("max_consecutive_dropped_buffers"))
+        assertEquals(100, summary.getLong("paced_frame_intervals"))
+        assertEquals(4.81, summary.getDouble("frame_interval_rms_deviation_ms"), 0.0)
+        assertEquals(2, summary.getLong("long_frame_intervals"))
+        assertEquals(3, summary.getLong("skipped_video_buffers"))
+        assertEquals(5, summary.getLong("vo_delayed_frames"))
+        assertTrue(summary.isNull("mistimed_frames"))
     }
 }

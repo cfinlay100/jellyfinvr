@@ -318,14 +318,60 @@ class JellyfinClient(server: String, val deviceId: String) {
         }
     }
 
+    /**
+     * The external SRT, WebVTT, ASS and SSA subtitles stored beside item [id]'s media source
+     * [mediaSourceId], or, when null, beside the original file that playback streams (the source
+     * whose id is the item's, else the first). Embedded, image and other subtitle formats are left
+     * out, and so are the server's file paths and delivery URLs. An unknown source has none.
+     */
+    fun externalSubtitles(
+        account: Account,
+        id: String,
+        mediaSourceId: String? = null,
+        timeoutMs: Long? = null,
+    ): List<ExternalSubtitle> {
+        val wanted = mediaSourceId?.let(::itemId)
+        val sources = single(account, id, "MediaSources", timeoutMs)?.optJSONArray("MediaSources") ?: return emptyList()
+        val list = (0 until sources.length()).mapNotNull(sources::optJSONObject)
+        fun JSONObject.isSource(other: String) = string("Id")?.replace("-", "").equals(other.replace("-", ""), ignoreCase = true)
+        val source = if (wanted != null) {
+            list.firstOrNull { it.isSource(wanted) }
+        } else {
+            list.firstOrNull { it.isSource(id) } ?: list.firstOrNull()
+        } ?: return emptyList()
+        val sourceId = source.string("Id")?.takeIf { it.matches(ID) } ?: return emptyList()
+        val streams = source.optJSONArray("MediaStreams") ?: return emptyList()
+        return (0 until streams.length()).mapNotNull(streams::optJSONObject)
+            .mapNotNull { ExternalSubtitle.parse(sourceId, it) }
+            .distinctBy { it.index }
+    }
+
+    /**
+     * The text of [subtitle], an external subtitle of item [id], in its own format. Throws
+     * [IOException] when it is gone, larger than [maxBytes], or takes longer than [timeoutMs].
+     */
+    fun subtitle(account: Account, id: String, subtitle: ExternalSubtitle, maxBytes: Long, timeoutMs: Long): ByteArray {
+        require(subtitle.index in 0..ExternalSubtitle.MAX_INDEX) { "Invalid subtitle" }
+        require(maxBytes in 1..MAX_SUBTITLE_BYTES) { "maxBytes must be 1..$MAX_SUBTITLE_BYTES" }
+        require(timeoutMs > 0) { "timeoutMs must be positive" }
+        val url = url(
+            "Videos", itemId(id), itemId(subtitle.mediaSourceId), "Subtitles", subtitle.index.toString(),
+            "Stream.${subtitle.format.extension}",
+        )
+        val (code, body) = send(get(url), account, maxBytes, timeoutMs)
+        return body ?: throw failure(code, account, error = { if (it == 404) "These subtitles are no longer available" else null })
+    }
+
     /** Item [id] with the extra [fields], or null when the server doesn't list it. */
-    private fun single(account: Account, id: String, fields: String): JSONObject? {
+    private fun single(account: Account, id: String, fields: String, timeoutMs: Long? = null): JSONObject? {
         val url = url("Items").newBuilder()
             .addQueryParameter("userId", account.userId)
             .addQueryParameter("ids", itemId(id))
             .addQueryParameter("fields", fields)
             .build()
-        val items = parse(call(get(url), account), JSONObject::class.java).optJSONArray("Items") ?: throw unexpected()
+        val (code, body) = send(get(url), account, MAX_JSON_BYTES, timeoutMs)
+        val items = parse(body ?: throw failure(code, account), JSONObject::class.java).optJSONArray("Items")
+            ?: throw unexpected()
         return items.optJSONObject(0)
     }
 
@@ -496,9 +542,10 @@ class JellyfinClient(server: String, val deviceId: String) {
     /**
      * Sends [request] with this device's identity and, after sign-in, the account's token.
      * Returns the status and, for a success, the body. Transport errors become [network] errors
-     * so raw messages, which can contain URLs, never reach the UI.
+     * so raw messages, which can contain URLs, never reach the UI. [timeoutMs] replaces the
+     * whole-call timeout for this request.
      */
-    private fun send(request: Request, account: Account?, maxBytes: Long): Pair<Int, ByteArray?> {
+    private fun send(request: Request, account: Account?, maxBytes: Long, timeoutMs: Long? = null): Pair<Int, ByteArray?> {
         if (account != null) {
             // Never send a token to a server other than the one that issued it.
             require(account.server == server) { "Account belongs to another server" }
@@ -510,7 +557,9 @@ class JellyfinClient(server: String, val deviceId: String) {
             .header("Authorization", authorization(account?.deviceId ?: deviceId, account?.token))
             .build()
         val (code, body) = try {
-            http.newCall(signed).execute().use { response ->
+            val call = http.newCall(signed)
+            if (timeoutMs != null) call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
+            call.execute().use { response ->
                 response.code to if (response.isSuccessful) read(response, maxBytes) else null
             }
         } catch (e: IOException) {
@@ -564,6 +613,7 @@ class JellyfinClient(server: String, val deviceId: String) {
         /** Preview stills on the timeline and in the chapter list. */
         const val PREVIEW_WIDTH = 320
         private const val MAX_PREVIEW_BYTES = 4L * 1024 * 1024
+        private const val MAX_SUBTITLE_BYTES = 16L * 1024 * 1024
         private const val MAX_CHAPTERS = 500
         private const val MAX_TRICKPLAY_EDGE = 1920
         private const val MAX_TILE_GRID = 32

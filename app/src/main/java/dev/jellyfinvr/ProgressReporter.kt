@@ -28,7 +28,7 @@ class ProgressReporter(
     private val method: PlayMethod = PlayMethod.DIRECT_PLAY,
 ) {
     /** How the server delivers the media: the original file, or a server-converted stream. */
-    enum class PlayMethod(internal val wire: String) { DIRECT_PLAY("DirectPlay"), TRANSCODE("Transcode") }
+    enum class PlayMethod(internal val wire: String) { DIRECT_PLAY("DirectPlay"), DIRECT_STREAM("DirectStream"), TRANSCODE("Transcode") }
 
     /** Current playback rate, so faster or slower playback is not mistaken for a seek. */
     @Volatile var speed: Float = 1f

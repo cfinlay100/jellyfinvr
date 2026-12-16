@@ -59,6 +59,7 @@ class QuestActivity : AppSystemActivity() {
   // Lazy: panel registration happens inside super.onCreate, before onCreate's body runs.
   private val playback: PlaybackController by lazy {
     PlaybackController(this).also { controller ->
+      controller.onFrameRate = ::matchRefresh
       controller.onReported = { if (!watching) home?.refresh() }
       controller.onAspect = { ratio ->
         sourceAspect = ratio
@@ -162,6 +163,9 @@ class QuestActivity : AppSystemActivity() {
 
   override fun onCreate(savedInstanceState: android.os.Bundle?) {
     super.onCreate(savedInstanceState)
+    kotlin.concurrent.thread(name = "subtitle-cleanup", isDaemon = true) {
+      runCatching { ExternalSubtitles.sweep(cacheDir) }
+    }
     displayLayout = ScreenLayout(
         size = prefs.getFloat("size", ScreenLayout.DEFAULT_SIZE),
         distance = prefs.getFloat("distance", SCREEN_DISTANCE),
@@ -359,6 +363,7 @@ class QuestActivity : AppSystemActivity() {
     super.onSessionStateChanged(state)
     val lostFocus = wasFocused && state != SessionState.FOCUSED
     wasFocused = state == SessionState.FOCUSED
+    matchRefresh(movieRate)
     if (wasFocused) {
       // Coming back from the system menu: make sure the chosen surroundings are still applied.
       if (sceneReady) applyEnvironment()
@@ -368,7 +373,28 @@ class QuestActivity : AppSystemActivity() {
     }
   }
 
+  private var originalRate: Float? = null
+  private var movieRate = 0f
+
+  private fun matchRefresh(fps: Float) {
+    movieRate = fps
+    if (!sceneReady) return
+    runCatching {
+      if (fps <= 0f || !wasFocused) {
+        originalRate?.let { scene.setPreferredDisplayRate(it) }
+        originalRate = null
+      } else {
+        val current = scene.getConfirmedFrameRate().takeIf { it.isFinite() && it > 0f } ?: return
+        val preferred = FrameRates.bestRefreshRate(fps, listOf(72f,80f,90f,120f), current) ?: return
+        if (preferred != current && scene.setPreferredDisplayRate(preferred) && originalRate == null) {
+          originalRate = current
+        }
+      }
+    }
+  }
+
   override fun onSpatialShutdown() {
+    matchRefresh(0f)
     sceneReady = false
     deck?.exit()
     ui.removeCallbacks(disarmSave)

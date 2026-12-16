@@ -215,6 +215,29 @@ class UpNextPlaybackTest {
         assertFalse("Chapters" in buttons())
     }
 
+    @Test fun copyPathsKeepTheQualityCeilingOutOfTheWay() {
+        val modes = mutableListOf<ServerPath>()
+        controller.copyStream = { _, _, mode ->
+            modes.add(mode)
+            java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8"
+        }
+        controller.compatibility = { _, _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
+        open(first)
+        tap("Remux")
+        settle { engines.size == 2 }
+        assertFalse(buttons().any { it.startsWith("Converted:") })
+        tap("Convert audio")
+        settle { engines.size == 3 }
+        assertTrue(controller.strictHardware())
+        assertEquals(listOf(ServerPath.REMUX, ServerPath.AUDIO_ONLY), modes)
+        tap("Compatibility")
+        settle { engines.size == 4 }
+        assertFalse(controller.strictHardware())
+        assertTrue(buttons().any { it.startsWith("Converted:") })
+        open(second)
+        assertFalse(buttons().contains("Compatibility ✓"))
+    }
+
     @Test fun originalOnlySkipsAutomaticNegotiationOnNewTitles() {
         controller.compatibility = { _, _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
         PlaybackDefaults(activity).autoFallback = false

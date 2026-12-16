@@ -43,6 +43,26 @@ Standalone Quest 3 client for Jellyfin. This test build includes a floating libr
 - Start flat or use **More curve** and **Flatter** in 15° steps up to 60°. The picture and Media3 captions follow the curve together. Picture settings persist across restarts.
 - Under **More → Screen**, adjust size, distance and tilt, then choose **Save…** and a preset slot. Tap Couch, Desk, Bed or Cinema to recall a position. Cinema starts as a large screen set well back.
 
+## Screen light and playback checks
+
+Under **More → Cinema**, choose Cinema and raise **Screen light** from 0%. The side walls and ceiling follow the visible left, right and top edges of the movie. House lights set the underlying brightness. The app samples a 32 × 18 copy of the video surface at most five times per second and smooths the colours. No camera input or saved images are involved. Zero disables sampling. Some video surfaces may refuse copying. If the unavailable message appears, try the other player or turn the level down to zero and raise it again.
+
+Under **More → Playback**, choose a path for a film or episode.
+
+| Choice | Intended behaviour |
+| --- | --- |
+| Auto fallback | Try a hardware-compatible original, otherwise ask the server for Compatibility. |
+| Original only | Skip automatic conversion. The chosen player can use software decoding. |
+| Remux | Change the container to fragmented MP4 over HLS while copying both streams. |
+| Convert audio | Copy the video and request stereo AAC audio. |
+| Compatibility | Request H.264 SDR and AAC with the selected quality ceiling. |
+
+Tap the selected server path again to leave it. The two copy paths keep the source HDR and do not burn in captions. They can fail if Jellyfin cannot confirm stream copying. Try Convert audio for unsupported soundtracks or Compatibility for unsupported video. For the most accurate check, open the Jellyfin dashboard during playback and compare its method and codecs with the player diagnostics.
+
+**Load external subtitles** looks for Jellyfin text tracks (SRT, WebVTT, ASS and SSA). Tap **Add … & play** to restart with the files, then choose a track under Subtitles. Downloads are limited to 16 tracks and 24 MiB per title. The client removes temporary files when leaving the title. Embedded PGS and VobSub support depends on the engine. Test styled subtitles in mpv and use Media3 for adjustable caption depth.
+
+The player requests a suitable headset refresh rate as the video frame rate or playback speed changes. The runtime determines the actual rate. Check 24 fps material at 72 Hz, 30 fps at 90 Hz and 60 fps at 120 Hz. Compare a 25 fps sample separately because none of the four candidate rates is an exact multiple. Compare Cinema at zero and nonzero Screen light using the same film segment.
+
 ## Build and install
 
 Use JDK 17, Android SDK platform 36, Build Tools 35.0.0 and platform-tools. Set JAVA_HOME and ANDROID_HOME, put adb on PATH, enable developer mode and connect one authorised Quest 3.
@@ -79,11 +99,11 @@ For the server command, use the two Jellyfin item IDs from the web detail pages.
 | Rebuffering | None after startup with headroom above peak bitrate |
 | Thermal throttling | None |
 
-No headset results or engine decision yet. Save measurements against issue #1 without credentials or private media details.
+The initial headset smoke test passed. The controlled comparison and engine decision are pending. Save measurements against issue #1 without credentials or private media details.
 
 ## Retrieve diagnostics
 
-After pressing Stop, run `python3 scripts/measurements.py`. The last 12 playback summaries are kept in private app storage. The script writes JSON under `build/measurements`. Each summary describes a single run without the title, address, account or token. Use the run order to match it to a clip. A question mark indicates an unavailable measurement. The mpv clock is sampled, so brief stalls can be missed. A measured clock offset does not establish physical speaker-to-display sync.
+After pressing Stop, run `python3 scripts/measurements.py --benchmark`. To review previously collected measurements, add `--offline build/measurements`. Null means unknown. Sampled values cannot certify physical A/V sync or uninterrupted compositor pacing. The last 12 playback summaries are kept in private app storage. The script writes JSON under `build/measurements`. Each summary describes a single run without the title, address, account or token. Use the run order to match it to a clip. A question mark indicates an unavailable measurement. The mpv clock is sampled, so brief stalls can be missed. A measured clock offset does not establish physical speaker-to-display sync.
 
 ## Local simulation
 

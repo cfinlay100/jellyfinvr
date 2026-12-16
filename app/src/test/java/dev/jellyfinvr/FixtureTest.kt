@@ -9,7 +9,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.util.UUID
 
-/** Opt-in only. Use a disposable loopback fixture with one synthetic film and two episodes. */
+/** Opt-in only. Use a disposable loopback fixture (scripts/fixture.py) with three synthetic films and two episodes. */
 class FixtureTest {
     @Test fun accountLibraryOriginalStreamAndResume() {
         val port = System.getenv("JVR_FIXTURE_PORT")?.toIntOrNull()
@@ -20,6 +20,16 @@ class FixtureTest {
         val http = OkHttpClient.Builder().followRedirects(false).build()
         try {
             val movie = api.list(a, "movies").single { it.name == "Signal" }
+            val cache = java.nio.file.Files.createTempDirectory("subtitle-test").toFile()
+            try {
+                ExternalSubtitles(cache).use { sidecars ->
+                    val files = sidecars.load(api, a, movie.id)
+                    assertTrue("Expected Signal subtitle", files.any { it.file.readText().contains("Signal test subtitle") })
+                }
+                assertFalse(cache.walk().any { it.isFile })
+            } finally {
+                cache.deleteRecursively()
+            }
             val chapters = api.chapters(a, movie.id)
             assertEquals(listOf("Opening" to 0L, "Heist" to 120_000L), chapters.map { it.name to it.startMs })
             val image = requireNotNull(chapters.first().image) { "No chapter still" }
@@ -92,6 +102,46 @@ class FixtureTest {
                     val bytes = it.body!!.bytes()
                     assertTrue(bytes.size > 188)
                     assertEquals(0x47, bytes[0].toInt())  // MPEG-TS sync byte
+                }
+            }
+            // Remux and audio conversion copy the video; the server's own report has to say so.
+            val films = api.list(a, "movies").associateBy { it.name }
+            fun copied(title: String, path: ServerPath): PlaybackNegotiation.Transcoding =
+                CompatibilityStream(a, films.getValue(title).id, path = path).use { source ->
+                    source.prepare()
+                    val master = source.url.toHttpUrl()
+                    val text = { url: okhttp3.HttpUrl -> http.newCall(Request.Builder().url(url).build()).execute().use {
+                        assertEquals("$title $path $url", 200, it.code)
+                        it.body!!.string().also { body -> assertFalse(body.contains(a.token)) }
+                    } }
+                    fun entry(text: String) = text.lines().first { it.isNotBlank() && !it.startsWith("#") }
+                    val media = master.resolve(entry(text(master)))!!
+                    val playlist = text(media)
+                    val init = Regex("URI=\"([^\"]+)\"").find(playlist)!!.groupValues[1]
+                    for (segment in listOf(init, entry(playlist))) {
+                        http.newCall(Request.Builder().url(media.resolve(segment)!!).build()).execute().use {
+                            assertEquals("$title $path ${source.refusal}", 200, it.code)
+                            val box = String(it.body!!.bytes().copyOfRange(4, 8))
+                            assertTrue(box, box in setOf("ftyp", "styp", "moof"))  // fMP4
+                        }
+                    }
+                    assertNull(source.refusal)
+                    requireNotNull(source.transcoding)
+                }
+            // No stream bitrate in the file: without dropping the server's limits this one was re-encoded.
+            assertEquals(true to true, copied("Signal", ServerPath.REMUX).let { it.videoDirect to it.audioDirect })
+            assertEquals(true to true, copied("Prism", ServerPath.REMUX).let { it.videoDirect to it.audioDirect })
+            copied("Prism", ServerPath.AUDIO_ONLY).let {
+                assertTrue(it.videoDirect)
+                assertFalse(it.audioDirect)
+                assertEquals("hevc", it.videoCodec)
+                assertEquals("aac", it.audioCodec)
+            }
+            // MPEG-4 video can only be encoded: both copy paths refuse before anything starts.
+            for (path in listOf(ServerPath.REMUX, ServerPath.AUDIO_ONLY)) {
+                CompatibilityStream(a, films.getValue("Relic").id, path = path).use { source ->
+                    assertEquals(Refusal.VIDEO, assertThrows(PathRefused::class.java) { source.prepare() }.reason)
+                    http.newCall(Request.Builder().url(source.url).build()).execute().use { assertEquals(502, it.code) }
                 }
             }
             val reporter = ProgressReporter(a, movie.id)

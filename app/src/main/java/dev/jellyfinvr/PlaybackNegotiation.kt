@@ -7,9 +7,11 @@ import org.json.JSONObject
 import java.io.IOException
 
 /**
- * Pure helpers for the compatibility (server transcode) route: the PlaybackInfo request that asks
- * Jellyfin for H.264 SDR + AAC HLS within a [CompatQuality] ceiling, the parsing of its answer, and the
- * playlist checks that keep every relayed request inside `/Videos/{item}/` on the same server.
+ * Pure helpers for the server routes ([ServerPath]): the PlaybackInfo request that asks Jellyfin
+ * for H.264 SDR + AAC HLS within a [CompatQuality] ceiling, or for HLS that copies the video (and,
+ * for Remux, the audio), the parsing of its answer, the checks that keep a copy path from silently
+ * encoding video, and the playlist checks that keep every relayed request inside `/Videos/{item}/`
+ * on the same server.
  */
 internal object PlaybackNegotiation {
     private val ENTRY = Regex("[A-Za-z0-9._-]{1,128}\\.(m3u8|ts|mp4|m4s|aac|vtt)")
@@ -18,10 +20,40 @@ internal object PlaybackNegotiation {
     /** No practical ceiling on the original: the relay streams the file as it is. */
     private const val ORIGINAL_BITRATE = 1_000_000_000
 
-    class Session(val master: HttpUrl, val playSessionId: String?)
+    /** Video the copy paths pass through untouched: what the headset decodes in hardware, in fMP4 HLS. */
+    private const val COPY_VIDEO = "h264,hevc,av1,vp9"
+    /** Audio Remux copies as it is. Jellyfin refuses codec lists longer than 40 characters. */
+    private const val COPY_AUDIO = "aac,mp3,ac3,eac3,flac,opus,alac"
+    /**
+     * Master URL parameters that only limit an encode. Left in, Jellyfin encodes video it could
+     * copy, e.g. a stream whose bitrate the file doesn't record (common in MKV).
+     */
+    private val ENCODE_LIMITS = setOf("videobitrate", "maxframerate", "maxwidth", "maxheight")
+    /** Transcode reasons that mean the server will encode the video (subtitles would be burned in). */
+    private val VIDEO_REASONS = setOf("RefFramesNotSupported", "AnamorphicVideoNotSupported",
+        "InterlacedVideoNotSupported", "UnknownVideoStreamInfo", "SubtitleCodecNotSupported")
 
-    /** Body for `POST /Items/{id}/PlaybackInfo`. Direct play and remux are off: always HLS. */
-    fun request(userId: String, quality: CompatQuality = CompatQuality.DEFAULT): JSONObject {
+    /**
+     * A negotiated HLS session. [video] and [audio] are the source codecs a copy path keeps, when
+     * the server named them.
+     */
+    class Session(
+        val master: HttpUrl,
+        val playSessionId: String?,
+        val path: ServerPath = ServerPath.COMPATIBILITY,
+        val video: String? = null,
+        val audio: String? = null,
+    )
+
+    /**
+     * Body for `POST /Items/{id}/PlaybackInfo`. Direct play and direct stream are off: always HLS.
+     * [ServerPath.COMPATIBILITY] converts within [quality]; the copy paths ignore it.
+     */
+    fun request(userId: String, quality: CompatQuality = CompatQuality.DEFAULT,
+                path: ServerPath = ServerPath.COMPATIBILITY): JSONObject =
+        if (path == ServerPath.COMPATIBILITY) compatibilityRequest(userId, quality) else copyRequest(userId, path)
+
+    private fun compatibilityRequest(userId: String, quality: CompatQuality): JSONObject {
         val bitrate = quality.bitrate
         fun condition(kind: String, property: String, value: String) = JSONObject()
             .put("Condition", kind).put("Property", property).put("Value", value).put("IsRequired", true)
@@ -47,7 +79,7 @@ internal object PlaybackNegotiation {
             .put("ContainerProfiles", JSONArray())
             .put("CodecProfiles", JSONArray().put(video).put(audio))
             // Burned-in subtitles would force a video encode; leave subtitle choice to a later change.
-            .put("SubtitleProfiles", JSONArray())
+            .put("SubtitleProfiles", textProfiles())
         return JSONObject()
             .put("UserId", userId)
             .put("MaxStreamingBitrate", bitrate)
@@ -59,6 +91,55 @@ internal object PlaybackNegotiation {
             .put("AllowAudioStreamCopy", true)
             .put("AutoOpenLiveStream", false)
             .put("DeviceProfile", profile)
+    }
+
+    /**
+     * Remux and audio conversion: fMP4 HLS (HEVC and AV1 need it) with no limits on the video, so
+     * the server copies it. Remux also copies the audio; audio conversion makes it AAC stereo.
+     * Subtitles stay off so none are burned in. [session] and [verify] refuse anything else.
+     */
+    private fun copyRequest(userId: String, path: ServerPath): JSONObject {
+        val convertAudio = path == ServerPath.AUDIO_ONLY
+        val hls = JSONObject().put("Container", "mp4").put("Type", "Video").put("Protocol", "hls")
+            .put("Context", "Streaming").put("VideoCodec", COPY_VIDEO)
+            .put("AudioCodec", if (convertAudio) "aac" else COPY_AUDIO)
+            .put("MinSegments", 1).put("BreakOnNonKeyFrames", false)
+        val codecs = JSONArray()
+        if (convertAudio) {
+            hls.put("MaxAudioChannels", "2")
+            codecs.put(JSONObject().put("Type", "VideoAudio").put("Codec", "aac").put("Conditions", JSONArray()
+                .put(JSONObject().put("Condition", "LessThanEqual").put("Property", "AudioChannels")
+                    .put("Value", "2").put("IsRequired", true))))
+        }
+        val profile = JSONObject()
+            .put("Name", if (convertAudio) "JellyfinVR audio conversion" else "JellyfinVR remux")
+            .put("MaxStreamingBitrate", ORIGINAL_BITRATE)
+            .put("MaxStaticBitrate", ORIGINAL_BITRATE)
+            .put("DirectPlayProfiles", JSONArray())
+            .put("TranscodingProfiles", JSONArray().put(hls))
+            .put("ContainerProfiles", JSONArray())
+            .put("CodecProfiles", codecs)
+            .put("SubtitleProfiles", textProfiles())
+        return JSONObject()
+            .put("UserId", userId)
+            .put("MaxStreamingBitrate", ORIGINAL_BITRATE)
+            .put("StartTimeTicks", 0)
+            .put("SubtitleStreamIndex", -1)
+            .put("EnableDirectPlay", false)
+            .put("EnableDirectStream", false)
+            .put("EnableTranscoding", true)
+            .put("AllowVideoStreamCopy", true)
+            .put("AllowAudioStreamCopy", true)
+            .put("AutoOpenLiveStream", false)
+            .put("DeviceProfile", profile)
+    }
+
+    private fun textProfiles(): JSONArray {
+        val subtitles = JSONArray()
+        for (format in listOf("srt", "subrip", "vtt", "webvtt", "ass", "ssa")) {
+            subtitles.put(JSONObject().put("Format", format).put("Method", "External"))
+        }
+        return subtitles
     }
 
     /** What the server decided for the original file, given [directRequest]. */
@@ -95,7 +176,7 @@ internal object PlaybackNegotiation {
         }
         val direct = JSONObject().put("Type", "Video").put("Container", "")
             .put("VideoCodec", decoders.codecs.joinToString(",") { it.name }).put("AudioCodec", "")
-        val subtitles = JSONArray()
+        val subtitles = textProfiles()
         for (format in EMBEDDED_SUBTITLES) subtitles.put(JSONObject().put("Format", format).put("Method", "Embed"))
         val profile = JSONObject()
             .put("Name", "JellyfinVR original")
@@ -155,18 +236,92 @@ internal object PlaybackNegotiation {
         return listOfNotNull(codec, depth, range).joinToString(" ")
     }
 
-    /** Reads the HLS master URL from a PlaybackInfo answer. The URL's own key is dropped. */
-    fun session(response: JSONObject, base: HttpUrl, item: String): Session {
+    /**
+     * Reads the HLS master URL from a PlaybackInfo answer. The URL's own key is dropped. For a copy
+     * [path], throws [PathRefused] when the answer shows the server would convert what the path
+     * copies, and drops the parameters that would make it encode video it could copy.
+     */
+    fun session(response: JSONObject, base: HttpUrl, item: String,
+                path: ServerPath = ServerPath.COMPATIBILITY): Session {
         val source = response.optJSONArray("MediaSources")?.optJSONObject(0)
             ?: throw IOException("Server offered no media source")
-        val path = source.optString("TranscodingUrl", "")
-        if (!path.startsWith("/") || path.startsWith("//")) throw IOException("Server can't transcode this title")
-        val master = (base.toString().trimEnd('/') + path).toHttpUrlOrNull()?.let(::withoutKey)
+        val transcoding = source.optString("TranscodingUrl", "")
+        if (!transcoding.startsWith("/") || transcoding.startsWith("//")) throw IOException("Server can't transcode this title")
+        val master = (base.toString().trimEnd('/') + transcoding).toHttpUrlOrNull()?.let(::withoutKey)
         if (master == null || !allowed(master, base, item) || !master.encodedPath.endsWith(".m3u8")) {
             throw IOException("Unexpected transcoding URL")
         }
         val session = response.optString("PlaySessionId", "").takeIf { it.matches(Regex("[A-Za-z0-9._-]{1,128}")) }
-        return Session(master, session)
+        if (path == ServerPath.COMPATIBILITY) return Session(master, session)
+        val streams = source.optJSONArray("MediaStreams")
+            ?.let { list -> (0 until list.length()).mapNotNull(list::optJSONObject) }.orEmpty()
+        val video = streams.firstOrNull { it.optString("Type") == "Video" }
+        val audioIndex = master.queryParameter("AudioStreamIndex")?.toIntOrNull()
+            ?: source.optInt("DefaultAudioStreamIndex", -1)
+        val audio = streams.firstOrNull { it.optString("Type") == "Audio" && it.optInt("Index", -2) == audioIndex }
+            ?: streams.firstOrNull { it.optString("Type") == "Audio" }
+        fun codec(stream: JSONObject?) = stream?.optString("Codec", "")?.lowercase()?.takeIf { it.isNotEmpty() }
+        val reasons = master.queryParameter("TranscodeReasons").orEmpty().split(',').map { it.trim() }
+        val videoCodec = codec(video)
+        val audioCodec = codec(audio)
+        if (video != null && (videoCodec == null || videoCodec !in COPY_VIDEO.split(',') ||
+                reasons.any { it.startsWith("Video") || it in VIDEO_REASONS })) {
+            throw PathRefused(path, Refusal.VIDEO)
+        }
+        if (path == ServerPath.REMUX && audio != null && (audioCodec == null || audioCodec !in COPY_AUDIO.split(','))) {
+            throw PathRefused(path, Refusal.AUDIO)
+        }
+        return Session(withoutEncodeLimits(master), session, path, videoCodec, audioCodec)
+    }
+
+    private fun withoutEncodeLimits(url: HttpUrl): HttpUrl {
+        val builder = url.newBuilder()
+        url.queryParameterNames.filter { it.lowercase() in ENCODE_LIMITS }.forEach { builder.removeAllQueryParameters(it) }
+        return builder.build()
+    }
+
+    /** What the server reports doing for one running transcode, from `GET /Sessions`. */
+    data class Transcoding(
+        val videoDirect: Boolean,
+        val audioDirect: Boolean,
+        val container: String?,
+        val videoCodec: String?,
+        val audioCodec: String?,
+    )
+
+    /**
+     * The transcode the server reports for [deviceId] in a `GET /Sessions?deviceId=` answer, or
+     * null if it reports none yet. Only a copy path's fMP4 counts, so a Compatibility transcode
+     * that is still stopping isn't mistaken for this one.
+     */
+    fun transcoding(sessions: JSONArray, deviceId: String, expected: Session? = null): Transcoding? {
+        for (index in 0 until sessions.length()) {
+            val session = sessions.optJSONObject(index) ?: continue
+            if (session.optString("DeviceId") != deviceId) continue
+            val info = session.optJSONObject("TranscodingInfo") ?: continue
+            if (!info.has("IsVideoDirect") || !info.optString("Container").equals("mp4", ignoreCase = true)) continue
+            fun text(key: String) = info.optString(key, "").takeIf { it.isNotEmpty() }
+            // A previous fMP4 job may still be visible while the first new segment starts.
+            if (expected != null) {
+                val playId = text("PlaySessionId")
+                if (playId != null && expected.playSessionId != null && playId != expected.playSessionId) continue
+                if (expected.video != null && !expected.video.equals(text("VideoCodec"), true)) continue
+                val audio = if (expected.path == ServerPath.AUDIO_ONLY) "aac" else expected.audio
+                if (audio != null && !audio.equals(text("AudioCodec"), true)) continue
+            }
+            return Transcoding(info.optBoolean("IsVideoDirect", false), info.optBoolean("IsAudioDirect", false),
+                text("Container"), text("VideoCodec"), text("AudioCodec"))
+        }
+        return null
+    }
+
+    /** Null when the running transcode keeps what [path] promises to copy, else why it doesn't. */
+    fun verify(path: ServerPath, transcoding: Transcoding?): Refusal? = when {
+        path == ServerPath.COMPATIBILITY -> null
+        transcoding == null -> Refusal.UNCONFIRMED
+        !transcoding.videoDirect -> Refusal.VIDEO
+        path == ServerPath.REMUX && !transcoding.audioDirect -> Refusal.AUDIO
+        else -> null
     }
 
     /** True only for `{base}/Videos/{item}/.../{file}.{hls extension}` on the base's origin. */

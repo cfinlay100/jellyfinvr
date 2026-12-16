@@ -21,6 +21,8 @@ import androidx.media3.common.text.CueGroup
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DecoderCounters
+import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -58,11 +60,14 @@ class Media3Engine(
     private val subtitles: (List<Cue>) -> Unit,
     hardwareOnly: Boolean = false,
 ) : Engine, Player.Listener, AnalyticsListener {
+    private var sidecars = emptyList<SubtitleFile>()
+    override fun attachSubtitles(files: List<SubtitleFile>) { sidecars = files }
     @Volatile override var onAspect: (Float) -> Unit = {}
     override var onTime: (Long, Long, Boolean) -> Unit = { _, _, _ -> }
     override var onEnded: () -> Unit = {}
     override var onFailed: (PlaybackFailure) -> Unit = {}
     override var onTracks: (TrackList) -> Unit = {}
+    override var onFrameRate: (Float) -> Unit = {}
     /** Media3 hands cues over as they become current, so there is no lookahead to shift them earlier. */
     override val canDelaySubtitles = false
     private val appContext = context.applicationContext
@@ -83,6 +88,20 @@ class Media3Engine(
     private var closed = false
     private var library = false
     private var failed = false
+    private var decoderHardware: Boolean? = null
+    private var audioDecoder: String? = null
+    private var audioOutput: AudioSink.AudioTrackConfig? = null
+    /** The rate last sent to [onFrameRate] for this source, and whether it was measured. */
+    private var frameRate: Float? = null
+    private var frameRateMeasured = false
+    /** A measured rate that disagrees with the stream's; it replaces it only if measured twice. */
+    private var pendingMeasuredRate: Float? = null
+    private var sourceTransfer: VideoColor.Transfer? = null
+    private var sourcePrimaries: VideoColor.Primaries? = null
+    private var dolbyVision: Int? = null
+    private var outputTransfer: VideoColor.Transfer? = null
+    private var outputPrimaries: VideoColor.Primaries? = null
+    private val frames = FrameObserver()
     private val reportTask = Runnable { report() }
     private val timeTask = object : Runnable {
         override fun run() {
@@ -107,6 +126,7 @@ class Media3Engine(
         seeking = false
         failed = false
         decoder = "Starting"
+        resetVideoDiagnostics()
         library = reporter != null
         player.playWhenReady = true
         metrics = PlaybackMetrics.create(appContext, PlaybackMetrics.Kind.MEDIA3, library)
@@ -114,9 +134,16 @@ class Media3Engine(
         this.reporter = reporter
         player.addListener(this)
         player.addAnalyticsListener(this)
+        player.setVideoFrameMetadataListener(frames)
         player.setVideoSurface(surface)
         // Compatibility streams are HLS playlists behind a loopback relay; say so explicitly.
         val item = MediaItem.Builder().setUri(uri)
+            .setSubtitleConfigurations(sidecars.map { file ->
+                MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(file.file))
+                    .setMimeType(file.mimeType).setLanguage(file.language).setLabel(file.label).setId(file.id)
+                    .setSelectionFlags((if (file.isDefault) C.SELECTION_FLAG_DEFAULT else 0) or
+                        (if (file.isForced) C.SELECTION_FLAG_FORCED else 0)).build()
+            })
             .apply { if (uri.path?.endsWith(".m3u8") == true) setMimeType(MimeTypes.APPLICATION_M3U8) }
             .build()
         player.setMediaItem(item, startMs)
@@ -157,6 +184,7 @@ class Media3Engine(
             MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.firstOrNull { it.name == decoderName }
                 ?.isHardwareAccelerated
         }.getOrNull()
+        decoderHardware = hardware
         metrics?.hardware(when (hardware) {
             true -> PlaybackMetrics.Hardware.HARDWARE
             false -> PlaybackMetrics.Hardware.SOFTWARE
@@ -176,12 +204,43 @@ class Media3Engine(
         }
     }
 
+    /** The format the video decoder is fed: codec, size, signalled frame rate and colour. */
+    override fun onVideoInputFormatChanged(
+        eventTime: AnalyticsListener.EventTime, format: Format, decoderReuseEvaluation: DecoderReuseEvaluation?
+    ) {
+        if (closed) return
+        val profile = if (format.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION) DolbyVision.profile(format.codecs) else null
+        // Unsignalled colour stays unknown rather than being assumed SDR.
+        sourceTransfer = VideoColor.media3Transfer(format.colorInfo?.colorTransfer)
+        sourcePrimaries = VideoColor.media3Primaries(format.colorInfo?.colorSpace)
+        dolbyVision = profile
+        metrics?.videoFormat(MediaNames.codec(format.sampleMimeType),
+            format.width.takeIf { it > 0 }, format.height.takeIf { it > 0 })
+        metrics?.colour(sourceTransfer, sourcePrimaries, profile, null, null)
+        publishFrameRate(format.frameRate.takeIf { it > 0 }, measured = false)
+    }
+
+    override fun onAudioInputFormatChanged(
+        eventTime: AnalyticsListener.EventTime, format: Format, decoderReuseEvaluation: DecoderReuseEvaluation?
+    ) {
+        metrics?.audioFormat(MediaNames.codec(format.sampleMimeType), null)
+    }
+
+    override fun onAudioDecoderInitialized(
+        eventTime: AnalyticsListener.EventTime, decoderName: String,
+        initializedTimestampMs: Long, initializationDurationMs: Long
+    ) {
+        audioDecoder = decoderName
+    }
+
     override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) {
         metrics?.firstFrame()
     }
 
     override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
+        audioOutput = audioTrackConfig
         metrics?.audio(null, Integer.bitCount(audioTrackConfig.channelConfig), audioTrackConfig.sampleRate)
+        metrics?.audioFormat(null, MediaNames.media3Encoding(audioTrackConfig.encoding, audioTrackConfig.offload))
     }
 
     override fun onVideoEnabled(eventTime: AnalyticsListener.EventTime, decoderCounters: DecoderCounters) {
@@ -241,7 +300,111 @@ class Media3Engine(
         val counters = player.videoDecoderCounters ?: return
         counters.ensureUpdated()
         metrics?.video(counters.droppedBufferCount.toLong(), null,
-            counters.renderedOutputBufferCount.toLong(), baseline)
+            counters.renderedOutputBufferCount.toLong(), baseline, counters.skippedOutputBufferCount.toLong())
+        if (!baseline) metrics?.pacing(counters.maxConsecutiveDroppedBufferCount.toLong(), frames.pacing.snapshot())
+    }
+
+    /** Carries what is already known about the same source into a replay's new measurements. */
+    private fun seedMetrics() {
+        val run = metrics ?: return
+        player.videoFormat?.let { run.videoFormat(MediaNames.codec(it.sampleMimeType), it.width.takeIf { w -> w > 0 }, it.height.takeIf { h -> h > 0 }) }
+        run.frameRate(frameRate, frameRateMeasured)
+        run.colour(sourceTransfer, sourcePrimaries, dolbyVision, outputTransfer, outputPrimaries)
+        run.audioFormat(MediaNames.codec(player.audioFormat?.sampleMimeType),
+            audioOutput?.let { MediaNames.media3Encoding(it.encoding, it.offload) })
+        audioOutput?.let { run.audio(null, Integer.bitCount(it.channelConfig), it.sampleRate) }
+    }
+
+    private fun resetVideoDiagnostics() {
+        decoderHardware = null
+        audioDecoder = null
+        audioOutput = null
+        frameRate = null
+        frameRateMeasured = false
+        pendingMeasuredRate = null
+        sourceTransfer = null
+        sourcePrimaries = null
+        dolbyVision = null
+        outputTransfer = null
+        outputPrimaries = null
+        frames.reset()
+    }
+
+    /**
+     * Main thread. The stream's signalled rate is used first; frame timestamps confirm it, and
+     * replace it only with a standard rate measured twice in a row, so variable-rate sources
+     * don't keep changing the headset's refresh rate.
+     */
+    private fun publishFrameRate(raw: Float?, measured: Boolean) {
+        if (closed) return
+        val fps = FrameRates.normalize(raw) ?: return
+        if (measured) {
+            if (fps == frameRate) {
+                pendingMeasuredRate = null
+                return
+            }
+            if (!FrameRates.isStandard(fps) || pendingMeasuredRate != fps) {
+                pendingMeasuredRate = fps
+                return
+            }
+        }
+        pendingMeasuredRate = null
+        if (fps == frameRate) return
+        frameRate = fps
+        frameRateMeasured = measured
+        frames.periodNs = 1_000_000_000.0 / fps
+        metrics?.frameRate(fps, measured)
+        onFrameRate(fps)
+    }
+
+    /** Main thread: the decoder's reported output colour, which shows whether HDR was mapped. */
+    private fun outputColour(transfer: Int?, standard: Int?) {
+        outputTransfer = VideoColor.codecTransfer(transfer)
+        outputPrimaries = VideoColor.codecPrimaries(standard)
+        metrics?.colour(null, null, null, outputTransfer, outputPrimaries)
+    }
+
+    /**
+     * Playback thread: sees every frame just before it is released to the surface. Measures
+     * the frame rate from timestamps, release pacing, and the decoder's output colour.
+     */
+    private inner class FrameObserver : VideoFrameMetadataListener {
+        @Volatile private var generation = 0
+        private var seen = -1
+        private val estimator = FrameRateEstimator()
+        private var lastFormat: MediaFormat? = null
+        val pacing = FramePacing()
+        @Volatile var periodNs: Double? = null
+        @Volatile var speed = 1f
+
+        /** Main thread, for each new source. */
+        fun reset() {
+            generation++
+            periodNs = null
+            pacing.reset()
+        }
+
+        override fun onVideoFrameAboutToBeRendered(
+            presentationTimeUs: Long, releaseTimeNs: Long, format: Format, mediaFormat: MediaFormat?
+        ) {
+            val current = generation
+            if (current != seen) {
+                seen = current
+                estimator.reset()
+                lastFormat = null
+            }
+            if (mediaFormat != null && mediaFormat !== lastFormat) {
+                lastFormat = mediaFormat
+                fun integer(key: String) = runCatching { if (mediaFormat.containsKey(key)) mediaFormat.getInteger(key) else null }.getOrNull()
+                val transfer = integer(MediaFormat.KEY_COLOR_TRANSFER)
+                val standard = integer(MediaFormat.KEY_COLOR_STANDARD)
+                handler.post { if (!closed && current == generation) outputColour(transfer, standard) }
+            }
+            estimator.add(presentationTimeUs)?.let { fps ->
+                handler.post { if (!closed && current == generation) publishFrameRate(fps, measured = true) }
+            }
+            pacing.add(releaseTimeNs, periodNs?.div(speed))
+        }
     }
 
     private fun collectMetrics() {
@@ -284,11 +447,27 @@ class Media3Engine(
             else -> if (player.isPlaying) "Playing" else "Paused"
         }
         val sub = player.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
+        val kind = when (decoderHardware) {
+            true -> " (hardware)"
+            false -> " (software)"
+            null -> ""
+        }
+        val pacing = frames.pacing.snapshot().rmsDeviationMs
+            ?.let { String.format(java.util.Locale.ROOT, " · pacing ±%.1f ms", it) }.orEmpty()
+        val output = audioOutput?.let {
+            " → ${MediaNames.encodingLabel(MediaNames.media3Encoding(it.encoding, it.offload))} " +
+                "${Integer.bitCount(it.channelConfig)}ch ${it.sampleRate / 1000.0} kHz"
+        }.orEmpty()
         status(player.playerError?.errorCodeName ?:
-            "$state ${player.currentPosition / 1000}s · $decoder · ${audio?.sampleMimeType ?: "no audio"} " +
-            "${audio?.channelCount ?: "?"}ch source · ${sub?.getTrackFormat(0)?.sampleMimeType ?: "subs off"}\n" +
-            "${video?.sampleMimeType ?: "—"} · $stream\n" +
-            "Dropped ${counters?.droppedBufferCount ?: "—"} · rendered ${counters?.renderedOutputBufferCount ?: "—"} · buffering events $stalls")
+            "$state ${player.currentPosition / 1000}s · buffering events $stalls · " +
+            "${sub?.getTrackFormat(0)?.let { media3Codec(it) } ?: "subs off"}\n" +
+            "${MediaNames.codec(video?.sampleMimeType) ?: "—"} · $stream · ${fpsLabel(frameRate)}\n" +
+            "$decoder$kind · dropped ${counters?.droppedBufferCount ?: "—"} · " +
+            "rendered ${counters?.renderedOutputBufferCount ?: "—"}$pacing\n" +
+            (if (video == null) "colour —" else HdrMapping.describe(sourceTransfer, sourcePrimaries, dolbyVision,
+                outputTransfer, outputPrimaries, "decoder")) + "\n" +
+            "audio ${MediaNames.codec(audio?.sampleMimeType) ?: "none"} ${audio?.channelCount?.takeIf { it > 0 } ?: "?"}ch" +
+            "${audioDecoder?.let { " · $it" }.orEmpty()}$output")
         tick()
         handler.postDelayed(reportTask, 1000)
     }
@@ -324,6 +503,8 @@ class Media3Engine(
         if (player.playbackState == Player.STATE_ENDED) {
             metrics = PlaybackMetrics.create(appContext, PlaybackMetrics.Kind.MEDIA3, library)
             collectVideo(baseline = true)
+            frames.pacing.reset()
+            seedMetrics()
             seekTo(0)
             player.play()
         } else {
@@ -337,6 +518,7 @@ class Media3Engine(
         metrics?.seek()
         seeking = true
         updateMetricsState()
+        frames.pacing.restart()
         player.seekTo(target)
         publishTime()
         // In-buffer seeks may remain READY and emit no state transition.
@@ -349,7 +531,11 @@ class Media3Engine(
     }
     override fun seekBy(seconds: Int) = seekTo((player.currentPosition + seconds * 1000L).coerceAtLeast(0))
     override fun setSpeed(speed: Float) {
-        if (!closed) player.setPlaybackSpeed(speed.coerceIn(Engine.MIN_SPEED, Engine.MAX_SPEED))
+        if (closed) return
+        val rate = speed.coerceIn(Engine.MIN_SPEED, Engine.MAX_SPEED)
+        frames.speed = rate
+        frames.pacing.restart()
+        player.setPlaybackSpeed(rate)
     }
     override fun pause() = player.pause()
     override fun close() {
@@ -360,6 +546,7 @@ class Media3Engine(
         finishReport(if (reporting) player.currentPosition else null)
         player.removeListener(this)
         player.removeAnalyticsListener(this)
+        player.clearVideoFrameMetadataListener(frames)
         player.release()
     }
 }
@@ -387,6 +574,7 @@ internal fun media3Tracks(tracks: Tracks): TrackList {
                 isDefault = format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
                 isForced = format.selectionFlags and C.SELECTION_FLAG_FORCED != 0,
                 hearingImpaired = format.roleFlags and C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND != 0,
+                external = kind == TrackKind.SUBTITLE && format.id?.startsWith("external-") == true,
                 supported = group.isTrackSupported(index),
                 selected = group.isTrackSelected(index),
             )
