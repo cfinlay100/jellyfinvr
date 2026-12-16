@@ -30,18 +30,24 @@ GRADLE = ["./gradlew", ":app:testDebugUnitTest", "--tests", "*FixtureTest",
           "--rerun-tasks"]
 AUTH = ('MediaBrowser Client="JellyfinVRFixture", Device="Fixture", '
         'DeviceId="fixture-setup", Version="1"')
-# Six minutes clears Jellyfin's five-minute minimum for resume points. The film has two chapters.
+# Six minutes clears Jellyfin's five-minute minimum for resume points. The film has two chapters, an NFO with a tagline, genre and actor, and a local trailer.
 MEDIA = f"""set -e
-mkdir -p "/media/Movies" "/media/Shows/Orbit/Season 01"
+mkdir -p "/media/Movies/Signal (2025)" "/media/Shows/Orbit/Season 01"
 printf ';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=120000\ntitle=Opening\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=120000\nEND=360000\ntitle=Heist\n' > /tmp/chapters.txt
 {FFMPEG} -nostdin -hide_banner -loglevel error -threads 1 \
   -f lavfi -i testsrc2=size=160x90:rate=10 \
   -f lavfi -i sine=frequency=440:sample_rate=22050 \
   -i /tmp/chapters.txt -map 0:v -map 1:a -map_chapters 2 -t 360 \
   -c:v libx264 -preset ultrafast -crf 35 -pix_fmt yuv420p -g 50 \
-  -c:a aac -b:a 32k -ac 1 "/media/Movies/Signal (2025).mkv"
-cp "/media/Movies/Signal (2025).mkv" "/media/Shows/Orbit/Season 01/Orbit S01E01.mkv"
-cp "/media/Movies/Signal (2025).mkv" "/media/Shows/Orbit/Season 01/Orbit S01E02.mkv"
+  -c:a aac -b:a 32k -ac 1 "/media/Movies/Signal (2025)/Signal (2025).mkv"
+cp "/media/Movies/Signal (2025)/Signal (2025).mkv" "/media/Movies/Signal (2025)/Signal (2025)-trailer.mkv"
+cat > "/media/Movies/Signal (2025)/Signal (2025).nfo" <<'NFO'
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<movie><title>Signal</title><year>2025</year><tagline>Nothing stays new.</tagline><genre>Drama</genre>
+<actor><name>Ada Vale</name><role>Pilot</role><type>Actor</type></actor></movie>
+NFO
+cp "/media/Movies/Signal (2025)/Signal (2025).mkv" "/media/Shows/Orbit/Season 01/Orbit S01E01.mkv"
+cp "/media/Movies/Signal (2025)/Signal (2025).mkv" "/media/Shows/Orbit/Season 01/Orbit S01E02.mkv"
 """
 QUIET_LIBRARY = {
     "EnableInternetProviders": False,

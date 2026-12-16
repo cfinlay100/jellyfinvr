@@ -419,4 +419,63 @@ class JellyfinClientTest {
         server.enqueue(page())
         assertEquals(emptyList<Chapter>(), client.chapters(account, episodeId))
     }
+
+    @Test fun detailsReadTaglineGenresCastAndVersions() {
+        val genre = "9a000000000000000000000000000001"
+        val actor = "9b000000000000000000000000000001"
+        val director = "9b000000000000000000000000000002"
+        server.enqueue(page("""{"Id":"$episodeId","Name":"x","Type":"Movie","Taglines":[" One last job. "],
+            "GenreItems":[{"Name":"Drama","Id":"$genre"},{"Name":"Bad","Id":"../x"}],
+            "People":[{"Name":"Ada Vale","Id":"$actor","Role":"Pilot","Type":"Actor"},
+                      {"Name":"Rex Moon","Id":"$director","Type":"Director"},
+                      {"Name":"Ada Vale","Id":"$actor","Role":"Pilot (voice)","Type":"Actor"}],
+            "MediaSources":[{"Id":"a"},{"Id":"b"}]}"""))
+        assertEquals(
+            TitleDetails("One last job.", listOf(Facet(genre, "Drama")),
+                listOf(CastMember(Facet(actor, "Ada Vale"), "Pilot")), versions = 2),
+            client.details(account, episodeId),
+        )
+        val sent = server.takeRequest()
+        assertEquals(episodeId, sent.query("ids"))
+        assertEquals("Taglines,Genres,People,MediaSources", sent.query("fields"))
+        server.enqueue(page())
+        assertEquals(TitleDetails(), client.details(account, episodeId))
+    }
+
+    @Test fun trailersAndSuggestionsTolerateOlderServers() {
+        server.enqueue(json("[$episode]"))
+        assertEquals(listOf("The Long Night"), client.trailers(account, episodeId).map { it.name })
+        assertEquals("/jellyfin/Items/$episodeId/LocalTrailers", server.takeRequest().requestUrl!!.encodedPath)
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertEquals(emptyList<Title>(), client.trailers(account, episodeId))
+        server.takeRequest()
+
+        val other = episode.replace(episodeId, "b1b2c3d4e5f60718293a4b5c6d7e8f90")
+        server.enqueue(json("""[{"Items":[$episode,$other]},{"Items":[$other]},{"RecommendationType":"x"}]"""))
+        val page = client.page(account, "suggested", limit = 12)
+        assertEquals(listOf(episodeId, "b1b2c3d4e5f60718293a4b5c6d7e8f90"), page.items.map { it.id })
+        assertFalse(page.more)
+        val sent = server.takeRequest()
+        assertEquals("/jellyfin/Movies/Recommendations", sent.requestUrl!!.encodedPath)
+        assertEquals("12", sent.query("itemLimit"))
+        // No second page, and no request for it.
+        assertEquals(emptyList<Title>(), client.list(account, "suggested", start = 12))
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertEquals(emptyList<Title>(), client.list(account, "suggested"))
+    }
+
+    @Test fun genreAndPersonListFilmsAndSeries() {
+        val genre = "9a000000000000000000000000000001"
+        repeat(2) { server.enqueue(page(episode)) }
+        client.list(account, "genre", parentId = genre)
+        client.list(account, "person", parentId = genre)
+        val (byGenre, byPerson) = List(2) { server.takeRequest() }
+        assertEquals(genre, byGenre.query("genreIds"))
+        assertEquals(genre, byPerson.query("personIds"))
+        for (sent in listOf(byGenre, byPerson)) {
+            assertEquals("Movie,Series", sent.query("includeItemTypes"))
+            assertNull(sent.query("parentId"))
+        }
+        assertThrows(IllegalArgumentException::class.java) { client.list(account, "genre") }
+    }
 }

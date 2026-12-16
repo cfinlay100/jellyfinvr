@@ -68,6 +68,9 @@ class LibraryPanelTest {
                 if (path.endsWith("/Images/Primary")) return MockResponse().setResponseCode(404)
                 if (request.method != "GET") return MockResponse().setResponseCode(204)
                 val key = when {
+                    path == "/Items" && request.requestUrl!!.queryParameter("ids") != null -> "/Items?ids"
+                    path == "/Items" && request.requestUrl!!.queryParameter("genreIds") != null -> "/Items?genre"
+                    path == "/Items" && request.requestUrl!!.queryParameter("personIds") != null -> "/Items?person"
                     path == "/Items" -> "/Items?" + (request.requestUrl!!.queryParameter("includeItemTypes") ?: "parent")
                     else -> path
                 }
@@ -468,5 +471,76 @@ class LibraryPanelTest {
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(1, expired)
         assertNotNull(panel)
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun detailsShowGenresCastAndTrailerAndBrowseByThem() {
+        homeRoutes()
+        val genre = "9a000000000000000000000000000001"
+        val actor = "9b000000000000000000000000000001"
+        routes["/Movies/Recommendations"] = { """[{"Items":[${item(6, "Quiet Orbit")}]}]""" }
+        routes["/Items?ids"] = { items("""{"Id":"${id(3)}","Name":"Fresh Arrival","Type":"Movie","Taglines":["Nothing stays new."],
+            "GenreItems":[{"Name":"Drama","Id":"$genre"}],
+            "People":[{"Name":"Ada Vale","Id":"$actor","Role":"Pilot","Type":"Actor"}],
+            "MediaSources":[{"Id":"a"},{"Id":"b"}]}""") }
+        routes["/Items/${id(3)}/LocalTrailers"] = { "[${item(9, "Fresh Arrival trailer", "Trailer")}]" }
+        routes["/Items?genre"] = { items(item(7, "Rain Hall")) }
+        routes["/Items?person"] = { items(item(8, "Ada's Other Film")) }
+        val plays = mutableListOf<String>()
+        open(onPlay = { title, _ -> plays += title.name })
+        waitFor("suggestions") { find("Suggested for you") != null && find("Quiet Orbit") != null }
+
+        click("Fresh Arrival")
+        waitFor("details facts") { find("Nothing stays new.") != null && find("Drama") != null && find("▶  Trailer") != null }
+        assertNotNull(find("Ada Vale\nPilot"))
+        assertNotNull(find("2 versions available. Playback uses the server's default."))
+        snapshot("library-details-facts")
+        click("▶  Trailer")
+        assertEquals(listOf("Fresh Arrival trailer"), plays)
+
+        click("Drama")
+        waitFor("genre grid") { find("Rain Hall") != null }
+        assertTrue(texts().any { it.text == "Drama" && it.textSize > 28f })
+        click("‹  Back")
+        waitFor("back to home") { find("Quiet Orbit") != null }
+
+        click("Fresh Arrival")
+        waitFor("cached details") { find("Ada Vale\nPilot") != null }
+        assertEquals("details are fetched once", 1, requests("/Items").count { it.requestUrl!!.queryParameter("ids") != null })
+        click("Ada Vale\nPilot")
+        waitFor("person grid") { find("Ada's Other Film") != null }
+    }
+
+    @Test fun missingSuggestionsStayHidden() {
+        homeRoutes()
+        open()
+        waitFor("home") { find("Fresh Arrival") != null && texts().none { it.text.startsWith("Loading") } }
+        assertNull(find("Suggested for you"))
+        assertNull(find("Couldn’t load suggested for you."))
+    }
+
+    @Test fun detailsRetryAFailedTrailerLookupAndReportExpiry() {
+        homeRoutes()
+        routes["/Items?ids"] = { items("""{"Id":"${id(3)}","Name":"Fresh Arrival","Type":"Movie","Taglines":["Nothing stays new."]}""") }
+        routes["/Items/${id(3)}/LocalTrailers"] = { "500" }
+        routes["/Items/Latest"] = { "[${item(3, "Fresh Arrival")},${item(5, "Late Arrival")}]" }
+        var expired = 0
+        open(onExpired = { expired++ })
+        waitFor("home") { find("Fresh Arrival") != null }
+        click("Fresh Arrival")
+        waitFor("tagline") { find("Nothing stays new.") != null }
+        assertNull(find("▶  Trailer"))
+
+        // Reopening tries the trailer again.
+        routes["/Items/${id(3)}/LocalTrailers"] = { "[${item(9, "Fresh Arrival trailer", "Trailer")}]" }
+        click("‹  Library")
+        click("Fresh Arrival")
+        waitFor("trailer after retry") { find("▶  Trailer") != null }
+
+        // A revoked session while details load sends the viewer to sign in.
+        click("‹  Library")
+        routes["/Items?ids"] = { "401" }
+        click("Late Arrival")
+        waitFor("expiry from details") { expired == 1 }
     }
 }

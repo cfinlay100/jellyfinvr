@@ -85,8 +85,9 @@ class JellyfinClient(server: String, val deviceId: String) {
     }
 
     /**
-     * One page of a library section: resume, next, latest, movies, series, favorites, collections,
-     * playlists, search, children or playlist. [parentId] limits a section to a library; children
+     * One page of a library section: resume, next, latest, suggested, movies, series, favorites,
+     * collections, playlists, search, children, playlist, genre or person. genre and person take
+     * the genre's or person's id as [parentId] and list their films and series. [parentId] limits a section to a library; children
      * and playlist need it (a series lists its seasons, a season its episodes, a collection its
      * titles, a playlist its entries in order). Search with a blank [query] returns nothing.
      * [sort] and [filter] take [LibrarySort] and [LibraryFilter] keys and apply to the browsable
@@ -124,6 +125,18 @@ class JellyfinClient(server: String, val deviceId: String) {
             "resume" -> items(account, "UserItems", "Resume").page(start, limit)
                 .addQueryParameter("mediaTypes", "Video")
             "next" -> items(account, "Shows", "NextUp").page(start, limit)
+            "suggested" -> {
+                // Recommendations come in a few categories with no paging; one page holds them all.
+                if (start > 0) return LibraryPage(emptyList(), false)
+                return LibraryPage(suggested(account, limit), false)
+            }
+            "genre", "person" -> {
+                requireNotNull(parent) { "$section needs a parentId" }
+                scoped = false
+                library(account, "Movie,Series", order, flags)
+                    .addQueryParameter(if (section == "genre") "genreIds" else "personIds", parent)
+                    .page(start, limit)
+            }
             "latest" -> {
                 // Latest has no offset; fetch up to the end of the page and drop the start.
                 if (start + limit > MAX_PAGE) return LibraryPage(emptyList(), false)
@@ -233,15 +246,89 @@ class JellyfinClient(server: String, val deviceId: String) {
         }.sortedBy { it.startMs }
     }
 
-    /** The chapters of item [id] in time order, or an empty list when it has none. */
-    fun chapters(account: Account, id: String): List<Chapter> {
+    /**
+     * Films picked for this user from their watching, flattened from the server's categories.
+     * Servers without recommendations return an empty list.
+     */
+    private fun suggested(account: Account, limit: Int): List<Title> {
+        val url = url("Movies", "Recommendations").newBuilder()
+            .addQueryParameter("userId", account.userId)
+            .addQueryParameter("categoryLimit", "4")
+            .addQueryParameter("itemLimit", limit.toString())
+            .addQueryParameter("fields", "Overview")
+            .build()
+        val (code, body) = send(get(url), account, MAX_JSON_BYTES)
+        if (body == null) {
+            if (code == 404) return emptyList()
+            throw failure(code, account)
+        }
+        val categories = parse(body, JSONArray::class.java)
+        return try {
+            (0 until categories.length())
+                .flatMap { index ->
+                    val list = categories.getJSONObject(index).optJSONArray("Items") ?: JSONArray()
+                    (0 until list.length()).map { list.getJSONObject(it) }
+                }
+                .filter(::isVideo).map(::title).distinctBy { it.id }.take(limit)
+        } catch (e: JSONException) {
+            throw unexpected(e)
+        }
+    }
+
+    /** Tagline, genres, cast and versions for the details page. */
+    fun details(account: Account, id: String): TitleDetails {
+        val json = single(account, id, "Taglines,Genres,People,MediaSources") ?: return TitleDetails()
+        fun facets(key: String) = json.optJSONArray(key)?.let { list ->
+            (0 until list.length()).mapNotNull { list.optJSONObject(it) }.mapNotNull { item ->
+                val facetId = item.string("Id")?.takeIf { it.matches(ID) } ?: return@mapNotNull null
+                val name = item.string("Name")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                item to Facet(facetId, name)
+            }
+        }.orEmpty()
+        val cast = facets("People")
+            .filter { (item, _) -> item.string("Type") == null || item.string("Type") == "Actor" || item.string("Type") == "GuestStar" }
+            .map { (item, person) -> CastMember(person, item.string("Role")?.trim().orEmpty()) }
+            .distinctBy { it.person.id }
+        return TitleDetails(
+            tagline = json.optJSONArray("Taglines")?.let { (it.opt(0) as? String)?.trim() }.orEmpty(),
+            genres = facets("GenreItems").map { it.second }.distinctBy { it.id },
+            cast = cast,
+            versions = json.optJSONArray("MediaSources")?.length() ?: 0,
+        )
+    }
+
+    /** The trailers stored with item [id] on the server, playable like any title. */
+    fun trailers(account: Account, id: String): List<Title> {
+        val url = url("Items", itemId(id), "LocalTrailers").newBuilder()
+            .addQueryParameter("userId", account.userId)
+            .build()
+        val (code, body) = send(get(url), account, MAX_JSON_BYTES)
+        if (body == null) {
+            if (code == 404) return emptyList()
+            throw failure(code, account)
+        }
+        val list = parse(body, JSONArray::class.java)
+        return try {
+            (0 until list.length()).map { title(list.getJSONObject(it)) }
+        } catch (e: JSONException) {
+            throw unexpected(e)
+        }
+    }
+
+    /** Item [id] with the extra [fields], or null when the server doesn't list it. */
+    private fun single(account: Account, id: String, fields: String): JSONObject? {
         val url = url("Items").newBuilder()
             .addQueryParameter("userId", account.userId)
             .addQueryParameter("ids", itemId(id))
-            .addQueryParameter("fields", "Chapters")
+            .addQueryParameter("fields", fields)
             .build()
         val items = parse(call(get(url), account), JSONObject::class.java).optJSONArray("Items") ?: throw unexpected()
-        val chapters = items.optJSONObject(0)?.optJSONArray("Chapters") ?: return emptyList()
+        return items.optJSONObject(0)
+    }
+
+    /** The chapters of item [id] in time order, or an empty list when it has none. */
+    fun chapters(account: Account, id: String): List<Chapter> {
+        val chapters = single(account, id, "Chapters")?.optJSONArray("Chapters") ?: return emptyList()
         return (0 until chapters.length()).mapNotNull { index ->
             val json = chapters.optJSONObject(index) ?: return@mapNotNull null
             val start = (json.long("StartPositionTicks") ?: return@mapNotNull null) / TICKS_PER_MS

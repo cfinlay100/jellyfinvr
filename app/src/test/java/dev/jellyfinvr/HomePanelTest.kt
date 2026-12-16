@@ -148,7 +148,8 @@ class HomePanelTest {
         MockWebServer().use { server ->
             val id = "a".repeat(32)
             server.enqueue(MockResponse().setBody("""{"AccessToken":"token","User":{"Name":"tester","Id":"$id"}}"""))
-            repeat(4) {
+            // Four home shelves, the movies page, then details and trailers.
+            repeat(7) {
                 server.enqueue(MockResponse().setBody("""{"Items":[{"Name":"Signal","Type":"Movie","Id":"$id","UserData":{"PlaybackPositionTicks":50000000}}]}"""))
             }
             var chosen: Title? = null

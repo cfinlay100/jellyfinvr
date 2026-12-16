@@ -71,6 +71,8 @@ class LibraryPanel(
   private var detailMessage = ""
   /** A favourite or watched change was saved; the current view reloads when details close. */
   private var stale = false
+  /** Details already fetched this session, by title id, with the title's trailers. */
+  private val detailsCache = mutableMapOf<String, Pair<TitleDetails, List<Title>>>()
   private data class Location(
       val section: String,
       val heading: String,
@@ -91,7 +93,10 @@ class LibraryPanel(
       Shelf("resume", "Continue watching"),
       Shelf("next", "Next up"),
       Shelf("latest", "Recently added"),
+      Shelf("suggested", "Suggested for you"),
   )
+  /** The shelves whose state decides the home messages; suggestions are a bonus that may be absent. */
+  private val coreShelves get() = shelves.filter { it.section != "suggested" }
   private var location = Location("home", "Home")
   private val history = ArrayDeque<Location>()
   private val remembered = mutableMapOf<String, Location>()
@@ -366,6 +371,18 @@ class LibraryPanel(
     load()
   }
 
+  /** Lists the films and series of a genre or person, with Back returning to the details' view. */
+  private fun openFacet(section: String, facet: Facet) {
+    if (closed || mutationBusy) return
+    location.scroll = scroll.scrollY
+    history.addLast(location.copy())
+    location = Location(section, facet.name, facet.id)
+    returnTo = null
+    stale = false
+    hideDetails()
+    load()
+  }
+
   private fun updateHeader() {
     heading.text = location.heading
     subtitle.text = when {
@@ -536,7 +553,7 @@ class LibraryPanel(
       } catch (error: Exception) {
         post {
           if (ticket != generation || sessionExpired(error)) return@post
-          shelf.state = SHELF_FAILED
+          shelf.state = if (shelf.section == "suggested") SHELF_READY else SHELF_FAILED
           renderShelf(shelf)
           homeStatus()
         }
@@ -552,11 +569,11 @@ class LibraryPanel(
     empty.visibility = View.GONE
     if (busy) return
     when {
-      shelves.all { it.state == SHELF_FAILED } -> {
+      coreShelves.all { it.state == SHELF_FAILED } -> {
         message.text = "Library unavailable"
         showEmpty("Couldn’t load your library", "Check your server connection and try again.", true)
       }
-      shelves.all { it.state == SHELF_READY && it.items.isEmpty() } -> {
+      coreShelves.all { it.state == SHELF_READY && it.items.isEmpty() } -> {
         message.text = "Nothing in progress yet"
         showEmpty("Your library is ready", "Nothing is in progress or newly added. Browse your movies to start watching.",
             false, action = true)
@@ -576,7 +593,7 @@ class LibraryPanel(
     container.visibility = View.VISIBLE
     val top = row()
     top.addView(label(shelf.title, 21, ink, true), LinearLayout.LayoutParams(0, -2, 1f))
-    top.addView(button("See all  ›") {
+    if (SECTIONS.any { it.first == shelf.section }) top.addView(button("See all  ›") {
       navigate(shelf.section, SECTIONS.first { it.first == shelf.section }.second)
     }.apply { textSize = 14f; tag = "more:${shelf.section}" }, linear(112, 40))
     container.addView(top, linear(-1, 44))
@@ -819,6 +836,11 @@ class LibraryPanel(
     detailScroll.addView(text)
     text.addView(label(typeName(title).uppercase(), 12, aqua, true).apply { letterSpacing = .14f })
     text.addView(label(title.name, 31, ink, true), linear(-1, -2).apply { topMargin = dp(10) })
+    val tagline = label("", 18, aqua).apply {
+      setTypeface(typeface, Typeface.ITALIC)
+      visibility = View.GONE
+    }
+    text.addView(tagline, linear(-1, -2).apply { topMargin = dp(8) })
     text.addView(label(listOf(title.subtitle, duration(title.durationMs)).filter { it.isNotBlank() }.joinToString("  ·  "), 17, muted),
         linear(-1, -2).apply { topMargin = dp(10); bottomMargin = dp(20) })
     val container = CONTAINERS.any { title.type.equals(it, true) }
@@ -838,6 +860,7 @@ class LibraryPanel(
       if (title.resumeMs > 0) play.addView(button("Start over") {
         if (!closed && !mutationBusy) onPlay(selected ?: title, false)
       }.apply { tag = "detail:restart" }, linear(140, 56).apply { leftMargin = dp(10) })
+      trailerSlot = play
       text.addView(play)
     }
     val actions = row()
@@ -861,6 +884,86 @@ class LibraryPanel(
     text.addView(label(title.overview.ifBlank { "No overview is available for this title." }, 19, ink).apply {
       setLineSpacing(dp(5).toFloat(), 1f)
     }, linear(-1, -2).apply { topMargin = dp(10) })
+    val facts = column()
+    text.addView(facts, linear(-1, -2).apply { topMargin = dp(18) })
+    val trailers = trailerSlot
+    trailerSlot = null
+    loadDetails(title, version, tagline, facts, trailers)
+  }
+
+  /** Where the Trailer button goes for the details being built; null for containers. */
+  private var trailerSlot: LinearLayout? = null
+
+  /** Genres, cast, versions and trailers arrive after the page opens; a failure leaves them out. */
+  private fun loadDetails(title: Title, version: Int, tagline: TextView, facts: LinearLayout, trailerSlot: LinearLayout?) {
+    val cached = detailsCache[title.id]
+    if (cached != null) {
+      showDetailFacts(cached.first, cached.second, tagline, facts, trailerSlot)
+      return
+    }
+    detailTask?.cancel(true)
+    detailTask = requests.submit {
+      // Skip work for details the viewer already left.
+      if (closed || version != detailVersion) return@submit
+      var expired: Exception? = null
+      fun <T> fetch(block: () -> T): T? = try {
+        block()
+      } catch (error: Exception) {
+        if (error.message == JellyfinClient.SESSION_EXPIRED) expired = error
+        null
+      }
+      val info = fetch { client.details(account, title.id) }
+      val trailers = if (trailerSlot == null || expired != null) emptyList() else fetch { client.trailers(account, title.id) }
+      post {
+        expired?.let { if (sessionExpired(it)) return@post }
+        // Only complete answers are kept, so a failed lookup is tried again next time.
+        if (info != null && trailers != null) detailsCache[title.id] = info to trailers
+        if (version != detailVersion || selected?.id != title.id) return@post
+        showDetailFacts(info ?: TitleDetails(), trailers.orEmpty(), tagline, facts, trailerSlot)
+      }
+    }
+  }
+
+  /** The running details lookup, cancelled when details close or another title opens. */
+  private var detailTask: Future<*>? = null
+
+  private fun showDetailFacts(
+      info: TitleDetails, trailers: List<Title>, tagline: TextView, facts: LinearLayout, trailerSlot: LinearLayout?,
+  ) {
+    if (info.tagline.isNotEmpty()) {
+      tagline.text = info.tagline
+      tagline.visibility = View.VISIBLE
+    }
+    trailers.firstOrNull()?.let { trailer ->
+      trailerSlot?.addView(button("▶  Trailer") {
+        if (!closed && !mutationBusy) onPlay(trailer, false)
+      }.apply { tag = "detail:trailer" }, linear(140, 56).apply { leftMargin = dp(10) })
+    }
+    fun chips(heading: String, list: List<Pair<String, () -> Unit>>, tagPrefix: String) {
+      if (list.isEmpty()) return
+      facts.addView(label(heading, 12, muted, true).apply { letterSpacing = .14f },
+          linear(-1, -2).apply { topMargin = dp(14) })
+      val strip = HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false }
+      val line = row()
+      strip.addView(line, ViewGroup.LayoutParams(-2, -2))
+      list.forEachIndexed { index, (text, action) ->
+        line.addView(button(text, action = action).apply {
+          maxLines = 2
+          tag = "$tagPrefix$index"
+          setPadding(dp(16), 0, dp(16), 0)
+        }, LinearLayout.LayoutParams(-2, dp(56)).apply { if (index > 0) leftMargin = dp(10) })
+      }
+      facts.addView(strip, linear(-1, 56).apply { topMargin = dp(8) })
+    }
+    chips("GENRES", info.genres.map { it.name to { openFacet("genre", it) } }, "detail:genre:")
+    chips("CAST", info.cast.take(MAX_CAST).map { member ->
+      (if (member.role.isEmpty()) member.person.name else "${member.person.name}\n${member.role}") to
+          { openFacet("person", member.person) }
+    }, "detail:cast:")
+    if (info.versions > 1) {
+      facts.addView(label("${info.versions} versions available. Playback uses the server's default.", 15, muted),
+          linear(-1, -2).apply { topMargin = dp(14) })
+    }
   }
 
   private fun mutate(title: Title, version: Int, favorite: Boolean) {
@@ -934,6 +1037,8 @@ class LibraryPanel(
     if (mutationBusy) return
     selected = null
     detailVersion++
+    detailTask?.cancel(true)
+    detailTask = null
     detail?.let { clearImages(it); body.removeView(it) }
     detail = null
   }
@@ -1086,6 +1191,7 @@ class LibraryPanel(
         "favorites" to "Favorites",
         "search" to "Search library",
     )
+    const val MAX_CAST = 12
     val CONTAINERS = listOf("Series", "Season", "BoxSet", "Folder", "CollectionFolder", "Playlist")
   }
 }

@@ -21,6 +21,15 @@ class FixtureTest {
         try {
             val movie = api.list(a, "movies").single { it.name == "Signal" }
             assertEquals(listOf(Chapter("Opening", 0), Chapter("Heist", 120_000)), api.chapters(a, movie.id))
+            val details = api.details(a, movie.id)
+            assertEquals("Nothing stays new.", details.tagline)
+            assertEquals(listOf("Drama"), details.genres.map { it.name })
+            assertEquals(listOf("Ada Vale" to "Pilot"), details.cast.map { it.person.name to it.role })
+            assertEquals(1, details.versions)
+            assertEquals(1, api.trailers(a, movie.id).size)
+            assertTrue(api.list(a, "genre", details.genres.single().id).any { it.id == movie.id })
+            assertTrue(api.list(a, "person", details.cast.single().person.id).any { it.id == movie.id })
+            api.list(a, "suggested")
             val series = api.list(a, "series").first()
             val season = api.list(a, "children", series.id).first()
             val episodes = api.list(a, "children", season.id)
