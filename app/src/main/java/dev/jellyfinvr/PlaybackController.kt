@@ -58,6 +58,10 @@ class PlaybackController(private val activity: Activity) {
 
     private val handler = Handler(Looper.getMainLooper())
     private var extrasFor: String? = null
+    /** The title that already switched to Compatibility after a failure, so it never loops. */
+    private var fellBackFor: String? = null
+    /** Why Compatibility switched on by itself; shown on every start until it's turned off. */
+    private var fallbackNotice: String? = null
     private var titleExtras = Extras(emptyList(), null)
     private var shownSegment: Segment? = null
     /** Seconds left before the next episode starts, or null when no countdown is running. */
@@ -367,6 +371,7 @@ class PlaybackController(private val activity: Activity) {
         stop()
         selection = Selection(account, title, if (resume) title.resumeMs else 0)
         compat = false
+        fellBackFor = null
         inputs.visibility = View.GONE
         heading.text = title.name
         loadExtras(account, title)
@@ -504,8 +509,8 @@ class PlaybackController(private val activity: Activity) {
         mpvPreferred = useMpv
         autoplayHeld = false
         failureShown = false
-        showNotice(null)
         val item = selection
+        showNotice(fallbackNotice.takeIf { compat && item != null && fellBackFor == item.title.id })
         lastPositionMs = item?.startMs ?: labStartMs
         lastDurationMs = 0
         if (built) {
@@ -672,6 +677,29 @@ class PlaybackController(private val activity: Activity) {
     private fun failed(reason: PlaybackFailure, useMpv: Boolean) {
         running = false
         if (failureShown) return
+        val item = selection
+        if (item != null && PlaybackUi.fallsBack(reason, compat, compatibility != null, fellBackFor == item.title.id)) {
+            // Once per title: the server converts it instead, from where the original stopped.
+            failureShown = true
+            val failing = generation
+            handler.post {
+                // Stop, Back or another title since the failure cancels the switch. A cancelled
+                // switch doesn't count, so a later failure of this title can still fall back.
+                if (closed || generation != failing || selection?.title?.id != item.title.id || compat) return@post
+                fellBackFor = item.title.id
+                compat = true
+                fallbackNotice = PlaybackUi.fallbackMessage(reason, useMpv)
+                if (autoplayHeld) {
+                    // Focus went elsewhere (the system menu): get ready, but wait for Play.
+                    stop()
+                    refreshButtons()
+                    showNotice(fallbackNotice)
+                } else {
+                    start(mpvPreferred)
+                }
+            }
+            return
+        }
         failureShown = true
         playButton.show(Glyph.PLAY)
         showNotice(PlaybackUi.failureMessage(reason, useMpv, compat,
@@ -1055,6 +1083,19 @@ internal object PlaybackUi {
         return parsed.scheme == "http" && parsed.host == "127.0.0.1" &&
             parsed.username.isEmpty() && parsed.password.isEmpty() &&
             parsed.query == null && parsed.fragment == null && parsed.encodedPath.endsWith(".m3u8")
+    }
+
+    /**
+     * Whether a failed original should switch to the server's compatibility stream by itself.
+     * Network failures don't: conversion needs the same server. Each title falls back once.
+     */
+    fun fallsBack(reason: PlaybackFailure, compatibility: Boolean, available: Boolean, alreadyFellBack: Boolean): Boolean =
+        reason != PlaybackFailure.SOURCE && !compatibility && available && !alreadyFellBack
+
+    fun fallbackMessage(reason: PlaybackFailure, mpv: Boolean): String {
+        val player = if (mpv) "mpv" else "Media3"
+        val why = if (reason == PlaybackFailure.DECODER) "couldn't decode the original file" else "stopped with an error"
+        return "$player $why, so the server is converting it. Turn Compatibility off to try the original again."
     }
 
     fun failureMessage(

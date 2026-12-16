@@ -215,6 +215,100 @@ class UpNextPlaybackTest {
         assertFalse("Chapters" in buttons())
     }
 
+    @Test fun aFailedOriginalFallsBackToCompatibilityOnce() {
+        val opened = mutableListOf<String>()
+        controller.compatibility = { _, id ->
+            opened += id
+            java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8"
+        }
+        open(first)
+        engines.single().onTime(120_000, 3_600_000, false)
+        engines.single().onFailed(PlaybackFailure.DECODER)
+        settle { engines.size == 2 }
+        assertEquals(listOf(first.id), opened)
+        assertTrue(shown().any { it.startsWith("Media3 couldn't decode the original file, so the server is converting it.") })
+        assertTrue(buttons().contains("Compatibility ✓"))
+
+        // The converted stream failing too ends with the usual message, not another retry.
+        engines.last().onFailed(PlaybackFailure.DECODER)
+        idle()
+        Thread.sleep(50)
+        idle()
+        assertEquals(2, engines.size)
+        assertTrue(shown().any { it.startsWith("The headset couldn't play the server's compatibility stream") })
+    }
+
+    @Test fun stoppingBeforeTheFallbackCancelsIt() {
+        controller.compatibility = { _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
+        open(first)
+        // The failure and Stop land in the same main-thread turn, before the switch runs.
+        engines.single().onFailed(PlaybackFailure.DECODER)
+        controller.back()
+        idle()
+        Thread.sleep(50)
+        idle()
+        assertEquals(1, engines.size)
+    }
+
+    @Test fun aCancelledFallbackCanStillHappenLater() {
+        controller.compatibility = { _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
+        open(first)
+        // Switching player before the fallback runs cancels it...
+        engines.single().onFailed(PlaybackFailure.DECODER)
+        tap("mpv")
+        settle { engines.size == 2 }
+        Thread.sleep(50)
+        idle()
+        assertFalse(buttons().contains("Compatibility ✓"))
+        // ...and the next failure of the same title still falls back.
+        engines.last().onFailed(PlaybackFailure.DECODER)
+        settle { buttons().contains("Compatibility ✓") }
+        assertTrue(buttons().contains("Compatibility ✓"))
+    }
+
+    @Test fun theFallbackExplanationSurvivesARestart() {
+        controller.compatibility = { _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
+        open(first)
+        tap("mpv")
+        engines.last().onFailed(PlaybackFailure.DECODER)
+        settle { engines.size == 3 }
+        // mpv's own replacement start (after it releases the surface) takes this same path.
+        tap("mpv")
+        settle { engines.size == 4 }
+        assertTrue(shown().any { it.startsWith("mpv couldn't decode the original file") })
+        // Turning Compatibility off clears it.
+        tap("Compatibility ✓")
+        settle { engines.size == 5 }
+        assertFalse(shown().any { it.contains("so the server is converting it") })
+    }
+
+    @Test fun aFallbackWhileFocusIsAwayWaitsForPlay() {
+        controller.compatibility = { _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
+        open(first)
+        engines.single().onFailed(PlaybackFailure.DECODER)
+        controller.pause()
+        idle()
+        Thread.sleep(50)
+        idle()
+        assertEquals(1, engines.size)
+        assertTrue(shown().any { it.startsWith("Media3 couldn't decode the original file") })
+        assertTrue(buttons().contains("Compatibility ✓"))
+        controller.quickToggle()
+        // quickToggle only acts on a launched engine; the Play button starts the converted stream.
+        views().filterIsInstance<Button>().single { it.contentDescription == "Play" }.performClick()
+        settle { engines.size == 2 }
+        assertEquals(2, engines.size)
+    }
+
+    @Test fun networkFailuresDoNotFallBack() {
+        controller.compatibility = { _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
+        open(first)
+        engines.single().onFailed(PlaybackFailure.SOURCE)
+        idle()
+        assertEquals(1, engines.size)
+        assertTrue(shown().any { it.startsWith("Couldn't load the video.") })
+    }
+
     @Test fun losingFocusStopsTheCountdown() {
         extras[first.id] = PlaybackController.Extras(emptyList(), second)
         open(first)
