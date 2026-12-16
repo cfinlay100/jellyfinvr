@@ -23,7 +23,10 @@ internal class PlayerDeck(
     back: () -> Unit,
 ) : LinearLayout(context) {
     private val handler = Handler(Looper.getMainLooper())
-    private val hide = Runnable { collapse(true) }
+    private val hide = Runnable {
+        playback.closeVolume()
+        collapse(true)
+    }
     private val tabs = LinearLayout(context)
     private val pages = listOf(playback.controls(), ScrollView(context).apply { addView(screen) },
         ScrollView(context).apply { addView(cinema) })
@@ -93,6 +96,7 @@ internal class PlayerDeck(
     fun exit() {
         active = false
         handler.removeCallbacks(hide)
+        playback.closeVolume()
     }
 
     fun setGrabbing(held: Boolean) {

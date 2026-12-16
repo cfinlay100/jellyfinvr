@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import androidx.media3.common.text.Cue
 import androidx.media3.ui.SubtitleView
 import android.view.View
@@ -23,11 +24,6 @@ import com.meta.spatial.runtime.ReferenceSpace
 import com.meta.spatial.runtime.SessionState
 import com.meta.spatial.toolkit.AppSystemActivity
 import com.meta.spatial.toolkit.DpDisplayOptions
-import com.meta.spatial.core.Vector2
-import com.meta.spatial.isdk.IsdkGrabbable
-import com.meta.spatial.isdk.IsdkGrabMovementType
-import com.meta.spatial.isdk.IsdkGrabState
-import com.meta.spatial.isdk.IsdkPanelGrabHandle
 import com.meta.spatial.isdk.IsdkSystem
 import com.meta.spatial.runtime.ButtonBits
 import com.meta.spatial.toolkit.PanelInputOptions
@@ -63,7 +59,7 @@ class QuestActivity : AppSystemActivity() {
       controller.onAspect = { ratio ->
         if (watching && ratio != displayLayout.aspect) {
           displayLayout = displayLayout.copy(aspect = ratio).clamped()
-          // The controls sit just below the picture, so they follow its height too.
+          // Recalculate the maximum picture bounds when the source aspect changes.
           layoutScene()
         }
       }
@@ -95,7 +91,16 @@ class QuestActivity : AppSystemActivity() {
   private var roomNote: TextView? = null
   private var brightness = 65
   private var controlsCollapsed = false
-  private val positions = PanelPositions<Pose>()
+  private val motion = PanelMotion()
+  private val panelMode: PanelMode
+    get() = when {
+      !watching -> PanelMode.LIBRARY
+      environment.cinema -> PanelMode.CINEMA
+      else -> PanelMode.FLOATING
+    }
+  private var moveControlsOnly = false
+  private var moveButton: Button? = null
+  private var motionRow: View? = null
   private var grabbing = false
   private var panelScale = 1f
   private var saveArmed = false
@@ -139,7 +144,8 @@ class QuestActivity : AppSystemActivity() {
     super.onSceneReady()
     sceneReady = true
     scene.setReferenceSpace(ReferenceSpace.LOCAL)
-    // A video player should not move the user with the thumbsticks.
+    // The sticks drive focus or zoom. Avoid also scrolling whichever panel the ray crosses.
+    scene.setPanelControllerScrollFactor(0f)
     systemManager.findSystem<LocomotionSystem>().enableLocomotion(false)
     applyEnvironment()
 
@@ -161,41 +167,84 @@ class QuestActivity : AppSystemActivity() {
         listOf(
             Panel(CONTROLS_PANEL),
             Transform(Pose(Vector3(0f, 0f, 1.5f), Quaternion(0f, 0f, 0f))),
-            IsdkGrabbable(movementType = IsdkGrabMovementType.Billboard),
-            IsdkPanelGrabHandle(),
             Visible(true),
         ),
     )
     systemManager.registerSystem(QuestInput(
         focused = { wasFocused && sceneReady },
-        inPlayer = { watching },
+        mode = { panelMode },
         hidden = { controlsCollapsed },
         action = { command -> runOnUiThread { handleShortcut(command) } },
-        updateGrab = ::trackGrab,
+        grabFrame = { if (watching && moveControlsOnly) pictureRotation() else null },
+        grab = { held -> runOnUiThread { setGrabbing(held) } },
+        move = { delta -> runOnUiThread { movePanel(delta) } },
     ))
     layoutScene()
   }
 
   private fun handleShortcut(command: PanelAction) {
     if (!wasFocused || !sceneReady) return
-    when (command) {
-      PanelAction.TOGGLE_PLAY -> if (watching) playback.quickToggle()
-      PanelAction.REVEAL -> if (watching) setCollapsed(false)
-      PanelAction.RECENTER -> if (!grabbing) {
-        positions.save(watching, null)
-        if (watching) setCollapsed(false)
-        placeControls()
+    if (!watching) {
+      if (grabbing) return
+      val key = when (command) {
+        PanelAction.UP -> KeyEvent.KEYCODE_DPAD_UP
+        PanelAction.DOWN -> KeyEvent.KEYCODE_DPAD_DOWN
+        PanelAction.LEFT -> KeyEvent.KEYCODE_DPAD_LEFT
+        PanelAction.RIGHT -> KeyEvent.KEYCODE_DPAD_RIGHT
+        PanelAction.SELECT -> KeyEvent.KEYCODE_DPAD_CENTER
+        PanelAction.CENTRE -> {
+          motion.centre(panelMode)
+          placeControls()
+          return
+        }
+        else -> return
       }
+      home?.navigate(key)
+      return
+    }
+    when (command) {
+      PanelAction.CENTRE -> {
+        if (grabbing || panelMode != PanelMode.FLOATING) return
+        armControls(false)
+        motion.centre(panelMode)
+        motion.resetControls()
+        layoutScene()
+      }
+      PanelAction.TOGGLE_PLAY -> playback.quickToggle()
+      PanelAction.REVEAL -> setCollapsed(false)
+      PanelAction.ZOOM_IN, PanelAction.ZOOM_OUT, PanelAction.RESET_SIZE -> {
+        if (panelMode != PanelMode.FLOATING) return
+        val step = when (command) {
+          PanelAction.ZOOM_IN -> 1
+          PanelAction.ZOOM_OUT -> -1
+          else -> 0
+        }
+        motion.zoom(displayLayout, step)
+        placeScreen()
+        updateLabels()
+      }
+      else -> Unit
     }
   }
 
-  private fun trackGrab() {
-    val entity = controlEntity ?: return
-    val held = entity.tryGetComponent<IsdkGrabbable>()?.grabState == IsdkGrabState.Grabbed
-    if (held == grabbing) return
+  private fun setGrabbing(held: Boolean) {
     grabbing = held
-    if (!held) positions.save(watching, entity.getComponent<Transform>().transform.copy())
     deck?.setGrabbing(held)
+    if (!held) armControls(false)
+  }
+
+  private fun armControls(armed: Boolean) {
+    if (moveControlsOnly == armed) return
+    moveControlsOnly = armed
+    moveButton?.text = if (armed) "Cancel move" else "Move controls"
+    updateLabels()
+  }
+
+  private fun movePanel(delta: Aim) {
+    if (!grabbing || !sceneReady || !wasFocused || panelMode == PanelMode.CINEMA) return
+    motion.move(displayLayout, panelMode, moveControlsOnly, delta)
+    placeControls()
+    if (watching && !moveControlsOnly) placeScreen()
   }
 
   override fun registerPanels(): List<PanelRegistration> =
@@ -244,6 +293,7 @@ class QuestActivity : AppSystemActivity() {
       // Coming back from the system menu: make sure the chosen surroundings are still applied.
       if (sceneReady) applyEnvironment()
     } else if (lostFocus) {
+      setGrabbing(false)
       playback.pause()
     }
   }
@@ -313,9 +363,14 @@ class QuestActivity : AppSystemActivity() {
       setPadding(8, 0, 8, 8)
     }
     screen.addView(sizeLabel)
+    fun resize(delta: Float) {
+      val size = motion.layout(displayLayout, panelMode).size + delta
+      motion.clearZoom()
+      adjust { it.copy(size = size) }
+    }
     screen.line {
-      tap("Smaller") { adjust { it.copy(size = it.size - ScreenLayout.SIZE_STEP) } }
-      tap("Larger") { adjust { it.copy(size = it.size + ScreenLayout.SIZE_STEP) } }
+      tap("Smaller") { resize(-ScreenLayout.SIZE_STEP) }
+      tap("Larger") { resize(+ScreenLayout.SIZE_STEP) }
       tap("Nearer") { adjust { it.copy(distance = it.distance - ScreenLayout.DISTANCE_STEP) } }
       tap("Farther") { adjust { it.copy(distance = it.distance + ScreenLayout.DISTANCE_STEP) } }
     }
@@ -324,7 +379,13 @@ class QuestActivity : AppSystemActivity() {
       tap("Tilt up") { adjust { it.copy(elevation = it.elevation + ScreenLayout.ELEVATION_STEP) } }
       tap("Subs nearer") { moveSubtitles(-DEPTH_STEP) }
       tap("Subs farther") { moveSubtitles(DEPTH_STEP) }
-      tap("Reset") { adjust { ScreenLayout(aspect = it.aspect) } }
+      tap("Reset") {
+        motion.clearZoom()
+        motion.centre(panelMode)
+        motion.resetControls()
+        armControls(false)
+        adjust { ScreenLayout(aspect = it.aspect) }
+      }
     }
     screen.line {
       slotButtons = PresetSlot.values().associateWith { slot -> tap(slot.label) { usePreset(slot) } }
@@ -335,6 +396,20 @@ class QuestActivity : AppSystemActivity() {
         updateLabels("Couch, desk and bed restored to defaults")
       }
     }
+    screen.line {
+      moveButton = tap("Move controls") { armControls(!moveControlsOnly) }
+      tap("Reset controls") {
+        armControls(false)
+        motion.resetControls()
+        placeControls()
+      }
+      tap("Centre picture") {
+        armControls(false)
+        motion.centre(panelMode)
+        layoutScene()
+      }
+    }
+    motionRow = screen.getChildAt(screen.childCount - 1)
     home?.close()
     val browser = HomePanel(ctx,
         play = { account, title, resume ->
@@ -363,7 +438,7 @@ class QuestActivity : AppSystemActivity() {
       setTextColor(Color.WHITE)
     }
     room.addView(roomNote)
-    val root = PlayerDeck(ctx, playback, screen, room, ::setCollapsed, { armSave(false) }) {
+    val root = PlayerDeck(ctx, playback, screen, room, ::setCollapsed, { armSave(false); armControls(false) }) {
       deck?.exit()
       playback.back()
       watching = false
@@ -399,6 +474,7 @@ class QuestActivity : AppSystemActivity() {
   private fun setCollapsed(collapsed: Boolean) {
     if (!watching || controlsCollapsed == collapsed || (collapsed && grabbing)) return
     controlsCollapsed = collapsed
+    if (collapsed) armControls(false)
     if (!collapsed) deck?.restored()
     armSave(false)
     syncControls()
@@ -411,10 +487,12 @@ class QuestActivity : AppSystemActivity() {
 
   private fun usePreset(slot: PresetSlot) {
     if (saveArmed) {
-      presets.save(slot, displayLayout)
+      presets.save(slot, motion.layout(displayLayout, panelMode))
       armSave(false)
       updateLabels("Saved ${slot.label}")
     } else {
+      motion.clearZoom()
+      motion.centre(panelMode)
       displayLayout = presets.load(slot).applyTo(displayLayout)
       layoutScene()
       persist()
@@ -437,33 +515,34 @@ class QuestActivity : AppSystemActivity() {
     placeScreen()
   }
 
+  private fun Aim.rotation() = Quaternion(0f, yaw, 0f) * Quaternion(pitch, 0f, 0f)
+
+  private fun oriented(rotation: Quaternion, distance: Float) =
+      Pose(rotation * Vector3(0f, 0f, distance), rotation)
+
+  private fun pictureRotation() = if (watching) motion.picture(displayLayout, panelMode).rotation()
+      else Quaternion(180f, 0f, 0f)
+
   private fun placeControls() {
     val entity = controlEntity ?: return
-    if (grabbing) return
-    val placement = if (watching) displayLayout.controlsPlacement(false)
-        else ControlsPlacement(pitch = 0f, distance = 1.5f, scale = 1f)
-    val pose = positions.get(watching) ?: atPitch(placement.pitch, placement.distance)
-    if (panelScale != placement.scale) {
-      panelScale = placement.scale
-      entity.setComponents(listOf(
-          Scale(Vector3(panelScale, panelScale, 1f)),
-          IsdkPanelGrabHandle(scaleFactor = Vector2(panelScale, panelScale)),
-      ))
+    val scale = if (watching) ScreenLayout.CONTROLS_SCALE else 1f
+    val pose = if (watching) {
+      // Compose in picture space so a custom offset follows both yaw and recline.
+      val local = motion.controls(displayLayout, panelMode).rotation()
+      oriented(pictureRotation() * local, ScreenLayout.CONTROLS_DISTANCE)
+    } else oriented(motion.library.rotation(), 1.5f)
+    if (panelScale != scale) {
+      panelScale = scale
+      entity.setComponent(Scale(Vector3(scale, scale, 1f)))
     }
     entity.setComponent(Transform(pose))
   }
 
-  private fun atPitch(pitch: Float, distance: Float): Pose {
-    val rotation = Quaternion(pitch, 0f, 0f)
-    return Pose(rotation * Vector3(0f, 0f, distance), rotation)
-  }
-
   private fun placeScreen() {
-    val settings = displayLayout
-    // Keep the surface alive between plays, behind the viewer while browsing.
-    val pitch = if (watching) -settings.elevation else 180f
+    val settings = motion.layout(displayLayout, panelMode)
+    val rotation = pictureRotation()
     screenEntity?.setComponents(listOf(
-        Transform(atPitch(pitch, settings.distance)),
+        Transform(oriented(rotation, settings.distance)),
         Scale(Vector3(settings.widthScale, settings.heightScale, 1f)),
     ))
     placeSubtitles()
@@ -491,7 +570,12 @@ class QuestActivity : AppSystemActivity() {
     }
     if (!plan.cinema) cinema.hide()
     scene.enablePassthrough(plan.passthrough)
+    val changedAnchor = environment.cinema != plan.cinema
     environment = plan
+    if (changedAnchor) {
+      setGrabbing(false)
+      layoutScene()
+    }
     val fellBack = watching && surroundings == Surroundings.CINEMA && !plan.cinema
     updateLabels(if (fellBack) "Cinema unavailable, showing Void" else null)
   }
@@ -505,10 +589,10 @@ class QuestActivity : AppSystemActivity() {
   }
 
   private fun placeSubtitles() {
-    val layout = displayLayout
+    val layout = motion.layout(displayLayout, panelMode)
     val k = layout.subtitleScale
     subtitleEntity?.setComponents(listOf(
-        Transform(atPitch(if (watching) -layout.elevation else 180f, layout.subtitleDistance)),
+        Transform(oriented(pictureRotation(), layout.subtitleDistance)),
         Scale(Vector3(layout.widthScale * k, layout.heightScale * k, 1f)),
     ))
   }
@@ -536,8 +620,9 @@ class QuestActivity : AppSystemActivity() {
       passthroughButton?.backgroundTintList = if (current == Surroundings.PASSTHROUGH) active else idle
       voidButton?.backgroundTintList = if (current == Surroundings.VOID) active else idle
       cinemaButton?.backgroundTintList = if (current == Surroundings.CINEMA) active else idle
-      sizeLabel?.text = note ?: "%.0f%%  ·  %.2f m away  ·  tilt %.0f°  ·  subtitles %.2f m".format(
-          displayLayout.size * 100, displayLayout.distance, displayLayout.elevation, displayLayout.subtitleDistance)
+      motionRow?.visibility = if (environment.cinema) View.GONE else View.VISIBLE
+      sizeLabel?.text = if (moveControlsOnly) "Hold either grip to move the controls. Release to link them here." else note ?: "%.0f%%  ·  %.2f m away  ·  tilt %.0f°  ·  subtitles %.2f m".format(
+          motion.layout(displayLayout, panelMode).size * 100, displayLayout.distance, displayLayout.elevation, displayLayout.subtitleDistance)
     }
   }
 

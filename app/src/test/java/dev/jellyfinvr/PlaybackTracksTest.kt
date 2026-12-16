@@ -4,10 +4,12 @@ import android.app.Activity
 import android.graphics.SurfaceTexture
 import android.net.Uri
 import android.os.Looper
+import android.view.KeyEvent
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.SeekBar
 import android.widget.TextView
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -33,10 +35,13 @@ class PlaybackTracksTest {
         override val canDelaySubtitles get() = mpv
         val selections = mutableListOf<Pair<TrackKind, String?>>()
         val delays = mutableListOf<Long>()
+        /** Volume changes and starts, in the order the controller sent them. */
+        val events = mutableListOf<String>()
         var toggles = 0
         var closed = false
-        override fun play(uri: Uri, surface: Surface) = Unit
-        override fun playFrom(uri: Uri, surface: Surface, startMs: Long, reporter: ProgressReporter?) = Unit
+        override fun play(uri: Uri, surface: Surface) { events += "play" }
+        override fun playFrom(uri: Uri, surface: Surface, startMs: Long, reporter: ProgressReporter?) { events += "play" }
+        override fun setVolume(percent: Int) { events += "volume $percent" }
         override fun toggle() { toggles++ }
         override fun seekBy(seconds: Int) = Unit
         override fun seekTo(positionMs: Long) = Unit
@@ -205,5 +210,61 @@ class PlaybackTracksTest {
         assertTrue(buttons().none { it.contentDescription == "Subtitles" })
         tap("Audio")
         assertTrue("Start playback to choose an audio track." in shown())
+    }
+
+    private fun lowerVolume(steps: Int) {
+        val slider = views().filterIsInstance<SeekBar>().single { it.isShown && it.contentDescription == "Volume" }
+        repeat(steps) {
+            slider.onKeyDown(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT))
+        }
+        idle()
+    }
+
+    @Test fun volumeIsSetBeforeEveryStartAndRemembered() {
+        controller.lab(demo = false)
+        tap("mpv")
+        assertEquals(listOf("volume 100", "play"), engines.single().events)
+
+        controller.compact(true)
+        icon("Audio").performClick()
+        idle()
+        lowerVolume(3)
+        // Applied live to the running player, and saved.
+        assertEquals("volume 85", engines.single().events.last())
+        assertTrue("85%" in shown())
+        assertEquals(85, VolumeStore(activity).load())
+
+        // Another engine and another clip start at the saved level, before any sound.
+        controller.compact(false)
+        tap("Media3")
+        assertEquals(listOf("volume 85", "play"), engines.last().events)
+        controller.lab(demo = true)
+        assertEquals(listOf("volume 85", "play"), engines.last().events)
+
+        // So does the next session.
+        val fresh = mutableListOf<FakeEngine>()
+        val next = PlaybackController(activity)
+        next.createEngine = { useMpv, _, _, _ -> FakeEngine(useMpv).also { fresh += it } }
+        next.controls()
+        next.surface(Surface(texture))
+        next.lab(demo = true)
+        idle()
+        assertEquals(listOf("volume 85", "play"), fresh.single().events)
+        next.close()
+        idle()
+    }
+
+    @Test fun volumeStaysWithinTheSourceLevel() {
+        controller.compact(true)
+        icon("Audio").performClick()
+        idle()
+        val slider = views().filterIsInstance<SeekBar>().single { it.isShown && it.contentDescription == "Volume" }
+        assertEquals(100, slider.max)
+        slider.onKeyDown(KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT))
+        idle()
+        assertEquals(100, slider.progress)
+        lowerVolume(25)
+        assertTrue("Muted" in shown())
+        assertEquals(0, VolumeStore(activity).load())
     }
 }

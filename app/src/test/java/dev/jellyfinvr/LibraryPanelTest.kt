@@ -4,8 +4,13 @@ import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.ScrollView
 import android.widget.TextView
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -16,6 +21,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -308,6 +314,144 @@ class LibraryPanelTest {
         click("Pilot")
         click("Play now")
         assertEquals(id(42), played?.id)
+    }
+
+    private fun press(vararg keys: Int) = keys.forEach {
+        assertTrue("key $it handled", panel!!.navigate(it))
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun focusTag() = panel!!.focusedView?.tag?.toString()
+
+    private fun pressUntil(key: Int, what: String, tries: Int = 12, condition: () -> Boolean) {
+        repeat(tries) {
+            if (condition()) return
+            press(key)
+        }
+        assertTrue("$what; focus is ${focusTag()}", condition())
+    }
+
+    private fun laidOut(text: String) = (find(text)?.width ?: 0) > 0
+
+    private fun visibleIn(view: View, area: View): Boolean {
+        val a = IntArray(2).also(view::getLocationInWindow)
+        val b = IntArray(2).also(area::getLocationInWindow)
+        return a[1] >= b[1] && a[1] + view.height <= b[1] + area.height
+    }
+
+    @Test fun stickBrowsesHomeDetailsAndReturnsToTheCard() {
+        homeRoutes()
+        val plays = mutableListOf<String>()
+        open(onPlay = { title, _ -> plays += title.name })
+        waitFor("home laid out") { laidOut("Signal") && laidOut("Fresh Arrival") && laidOut("Harbour Lights") }
+        assertNotNull(find("Hold grip to move · Stick to browse · Click to select"))
+        assertNull("no highlight before the stick is used", panel!!.focusedView)
+
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        assertEquals("first press shows the first card", "title:${id(1)}", focusTag())
+        assertNotNull("highlight is drawn", panel!!.focusedView!!.foreground)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        assertEquals("down enters the card's action", "play:${id(1)}", focusTag())
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        assertEquals("title:${id(1)}", focusTag())
+        press(KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_DOWN)
+        assertEquals("next shelf", "title:${id(2)}", focusTag())
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertTrue("left reaches the menu", focusTag()!!.startsWith("nav:"))
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertFalse(focusTag()!!.startsWith("nav:"))
+        pressUntil(KeyEvent.KEYCODE_DPAD_DOWN, "reach Fresh Arrival") { focusTag() == "title:${id(3)}" }
+
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        waitFor("details focus") { focusTag() == "detail:primary" }
+        assertNotNull(find("Play now"))
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        assertEquals("detail:favorite", focusTag())
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertEquals("detail:watched", focusTag())
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        waitFor("saved") { find("✓  Watched") != null }
+        waitFor("focus kept on the rebuilt button") { focusTag() == "detail:watched" && panel!!.focusedView!!.isEnabled }
+        repeat(4) {
+            press(KeyEvent.KEYCODE_DPAD_LEFT)
+            assertFalse("cards under the details are never focused", focusTag()!!.startsWith("title:"))
+        }
+        pressUntil(KeyEvent.KEYCODE_DPAD_RIGHT, "back to the details") { focusTag()!!.startsWith("detail:") }
+        pressUntil(KeyEvent.KEYCODE_DPAD_UP, "reach Library") { focusTag() == "detail:back" }
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        waitFor("focus returns to the card") { find("Play now") == null && focusTag() == "title:${id(3)}" }
+        pressUntil(KeyEvent.KEYCODE_DPAD_UP, "reach Signal") { focusTag() == "title:${id(1)}" }
+        press(KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(listOf("Signal"), plays)
+    }
+
+    @Test fun stickScrollsTheGridReachesPagingAndYieldsToThePointer() {
+        homeRoutes()
+        routes["/Items?Movie"] = {
+            val last = sent.last { it.requestUrl!!.queryParameter("includeItemTypes") == "Movie" }
+            val start = last.requestUrl!!.queryParameter("startIndex")!!.toInt()
+            val count = if (start == 0) 24 else 3
+            items(*Array(count) { item(100 + start + it, "Movie ${start + it + 1}") }, total = 27)
+        }
+        open()
+        waitFor("home") { laidOut("Signal") }
+        click("Movies")
+        waitFor("movies laid out") { laidOut("Movie 1") }
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        assertEquals("title:${id(100)}", focusTag())
+        val scroll = generateSequence(panel!!.focusedView!!.parent as View?) { it.parent as? View }
+            .filterIsInstance<ScrollView>().first()
+        repeat(3) {
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            assertTrue("focused row scrolls into view", visibleIn(panel!!.focusedView!!, scroll))
+        }
+        assertEquals("straight down the first column", "title:${id(112)}", focusTag())
+        assertTrue(scroll.scrollY > 0)
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertEquals("title:${id(113)}", focusTag())
+        pressUntil(KeyEvent.KEYCODE_DPAD_DOWN, "reach Next") { find("Next  ›") === panel!!.focusedView }
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        waitFor("second page") { find("Movie 25") != null && find("Page 2") != null }
+
+        val loads = requests("/Items").size
+        val now = SystemClock.uptimeMillis()
+        val touch = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 600f, 300f, 0)
+        panel!!.view.dispatchTouchEvent(touch)
+        touch.recycle()
+        assertNull("the pointer hides the highlight", panel!!.focusedView)
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertNotNull("centre only shows the highlight again", panel!!.focusedView)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("nothing hidden was activated", loads, requests("/Items").size)
+        pressUntil(KeyEvent.KEYCODE_DPAD_LEFT, "reach the menu") {
+            focusTag()?.let { it.startsWith("nav:") || it.startsWith("rail:") } == true
+        }
+    }
+
+    @Test fun stickLeavesTypingToTheSearchField() {
+        homeRoutes()
+        open()
+        waitFor("home") { laidOut("Signal") }
+        click("Search library")
+        val field = panel!!.view.descendants().filterIsInstance<EditText>().first()
+        waitFor("search laid out") { field.width > 0 }
+        field.requestFocus()
+        field.setText("Arr")
+        for (key in listOf(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER)) {
+            assertFalse("key $key stays with the field", panel!!.navigate(key))
+        }
+        assertTrue(field.isFocused)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        assertFalse("down leaves the field", field.isFocused)
+        assertEquals("Arr", field.text.toString())
+        assertNotNull(panel!!.focusedView)
+        pressUntil(KeyEvent.KEYCODE_DPAD_UP, "reach Refresh") { focusTag() == "header:refresh" }
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        assertEquals("search:go", focusTag())
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertSame(field, panel!!.focusedView)
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertTrue("centre starts typing", field.isFocused)
     }
 
     @Test fun expiredSessionReportsOnce() {

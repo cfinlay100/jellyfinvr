@@ -294,6 +294,11 @@ class Media3Engine(
 
     override fun setSubtitleDelay(delayMs: Long) = Unit
 
+    override fun setVolume(percent: Int) {
+        // A player property, so it holds across sources; set before prepare it avoids a loud start.
+        if (!closed) player.volume = Volume.gain(percent)
+    }
+
     override fun toggle() {
         if (player.playbackState == Player.STATE_ENDED) {
             metrics = PlaybackMetrics.create(appContext, PlaybackMetrics.Kind.MEDIA3, library)

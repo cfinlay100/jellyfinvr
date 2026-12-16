@@ -96,8 +96,16 @@ class LibraryPanel(
   private val history = ArrayDeque<Location>()
   private val remembered = mutableMapOf<String, Location>()
   private val navButtons = mutableMapOf<String, Button>()
-  private val root = LinearLayout(context)
+  private val root: LinearLayout = object : LinearLayout(context) {
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+      if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) focus.hide()
+      return super.dispatchTouchEvent(event)
+    }
+  }
   val view: View get() = root
+  private val focus = PanelFocus(root) { preferredFocus() }
+  /** The card that opened the details, focused again when they close. */
+  private var returnTo: String? = null
   private val body = FrameLayout(context)
   private val browse = LinearLayout(context)
   private val heading = label("", 29, ink, true)
@@ -140,6 +148,44 @@ class LibraryPanel(
     load()
   }
 
+  /**
+   * Moves or activates the controller highlight for a D-pad key code. Returns false when the key
+   * was not used, such as left or right while the search field takes typing.
+   */
+  fun navigate(keyCode: Int): Boolean = !closed && focus.navigate(keyCode)
+
+  /** Hides the controller highlight until the next stick input. */
+  fun hideFocus() = focus.hide()
+
+  /** Shows the controller highlight as soon as the library offers a target. */
+  fun revealFocus() = focus.reveal()
+
+  /** The view under the controller highlight, or null when it is hidden. */
+  internal val focusedView: View? get() = focus.focused
+
+  private fun preferredFocus(): List<View> {
+    detail?.let { panel ->
+      return listOfNotNull(panel.findViewWithTag("detail:primary"), panel.findViewWithTag("detail:back"))
+    }
+    val chosen = navButtons[history.firstOrNull()?.section ?: location.section]
+    val opener = returnTo?.let { root.findViewWithTag<View>(it) }
+    if (loading) return listOfNotNull(opener)
+    val content = if (empty.visibility == View.VISIBLE) listOf(retry, emptyAction) else firstTiles(grid)
+    return listOfNotNull(opener) + content + listOfNotNull(chosen)
+  }
+
+  /** Clickable views of [group] in layout order: shelf and grid tiles first. */
+  private fun firstTiles(group: ViewGroup): List<View> {
+    val found = mutableListOf<View>()
+    fun visit(view: View) {
+      if (view.visibility != View.VISIBLE) return
+      if (view.isClickable && view.tag?.toString()?.startsWith("title:") == true) found += view
+      if (view is ViewGroup) for (i in 0 until view.childCount) visit(view.getChildAt(i))
+    }
+    visit(group)
+    return found
+  }
+
   fun close() {
     if (closed) return
     closed = true
@@ -151,6 +197,7 @@ class LibraryPanel(
     main.removeCallbacksAndMessages(null)
     synchronized(images) { images.evictAll() }
     clearImages(root)
+    focus.dispose()
     root.removeAllViews()
   }
 
@@ -176,14 +223,15 @@ class LibraryPanel(
         setPadding(dp(14), 0, dp(6), 0)
       }
       navButtons[section] = item
+      item.tag = "nav:$section"
       nav.addView(item, linear(-1, 42).apply { bottomMargin = dp(5) })
     }
-    rail.addView(button("Playback lab", false) { if (!closed) onLab() }, linear(-1, 44).apply {
+    rail.addView(button("Playback lab", false) { if (!closed) onLab() }.apply { tag = "rail:lab" }, linear(-1, 44).apply {
       topMargin = dp(8)
     })
     rail.addView(button("${account.name}  ·  Accounts", false) {
       if (!closed) onAccounts()
-    }.apply { textSize = 14f }, linear(-1, 44).apply { topMargin = dp(8) })
+    }.apply { textSize = 14f; tag = "rail:accounts" }, linear(-1, 44).apply { topMargin = dp(8) })
   }
 
   private fun buildBrowse() {
@@ -195,8 +243,8 @@ class LibraryPanel(
     titles.addView(heading)
     titles.addView(subtitle, linear(-1, 28))
     header.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
-    header.addView(back, linear(108, 48))
-    header.addView(button("Refresh") { refresh() }, linear(112, 48).apply {
+    header.addView(back.apply { tag = "header:back" }, linear(108, 48))
+    header.addView(button("Refresh") { refresh() }.apply { tag = "header:refresh" }, linear(112, 48).apply {
       leftMargin = dp(12)
     })
     browse.addView(header, linear(-1, 76))
@@ -219,7 +267,8 @@ class LibraryPanel(
       } else false
     }
     searchRow.addView(search, LinearLayout.LayoutParams(0, dp(52), 1f))
-    searchRow.addView(button("Search", true) { submitSearch() }, linear(120, 52).apply {
+    search.tag = "search:field"
+    searchRow.addView(button("Search", true) { submitSearch() }.apply { tag = "search:go" }, linear(120, 52).apply {
       leftMargin = dp(12)
     })
     browse.addView(searchRow, linear(-1, 64))
@@ -264,6 +313,7 @@ class LibraryPanel(
     history.clear()
     hideKeyboard()
     hideDetails()
+    returnTo = null
     location = remembered[section]?.copy() ?: Location(section, title)
     search.setText(location.query)
     load()
@@ -306,6 +356,7 @@ class LibraryPanel(
     history.addLast(location.copy())
     val section = if (title.type.equals("Playlist", true)) "playlist" else "children"
     location = Location(section, title.name, title.id)
+    returnTo = null
     stale = false
     hideDetails()
     load()
@@ -344,6 +395,7 @@ class LibraryPanel(
       choices.forEach { (key, text) ->
         val on = key == current
         chips.addView(button(text, on) { pick(key) }.apply {
+          tag = "chip:$name:$key"
           textSize = 14f
           isSelected = on
           contentDescription = "$name: $text${if (on) ", selected" else ""}"
@@ -505,7 +557,7 @@ class LibraryPanel(
         showEmpty("Your library is ready", "Nothing is in progress or newly added. Browse your movies to start watching.",
             false, action = true)
       }
-      else -> message.text = "Drag a panel edge to move it. Click a thumbstick to centre it."
+      else -> message.text = "Hold grip to move · Stick to browse · Click to select"
     }
   }
 
@@ -522,7 +574,7 @@ class LibraryPanel(
     top.addView(label(shelf.title, 21, ink, true), LinearLayout.LayoutParams(0, -2, 1f))
     top.addView(button("See all  ›") {
       navigate(shelf.section, SECTIONS.first { it.first == shelf.section }.second)
-    }.apply { textSize = 14f }, linear(112, 40))
+    }.apply { textSize = 14f; tag = "more:${shelf.section}" }, linear(112, 40))
     container.addView(top, linear(-1, 44))
     when (shelf.state) {
       SHELF_LOADING -> container.addView(label("Loading ${shelf.title.lowercase()}…", 16, muted).apply {
@@ -531,7 +583,9 @@ class LibraryPanel(
       SHELF_FAILED -> {
         val line = row()
         line.addView(label("Couldn’t load ${shelf.title.lowercase()}.", 16, warning), LinearLayout.LayoutParams(0, -2, 1f))
-        line.addView(button("Try again") { if (!mutationBusy) fetchShelf(shelf, generation) }, linear(132, 44))
+        line.addView(button("Try again") { if (!mutationBusy) fetchShelf(shelf, generation) }.apply {
+          tag = "retry:${shelf.section}"
+        }, linear(132, 44))
         container.addView(line, linear(-1, 72))
       }
       else -> {
@@ -558,6 +612,7 @@ class LibraryPanel(
       background = interactive(surface)
       setPadding(dp(10), dp(10), dp(18), dp(10))
       isFocusable = true
+      tag = "title:${title.id}"
       setOnClickListener { showDetails(title) }
     }
     val (art, image, placeholder) = artwork(title, 10, compact = true)
@@ -589,7 +644,7 @@ class LibraryPanel(
       if (!mutationBusy) {
         if (container) openChildren(title) else onPlay(title, resume)
       }
-    }, linear(132, 50))
+    }.apply { tag = "play:${title.id}" }, linear(132, 50))
     val remaining = title.durationMs - title.resumeMs
     val caption = when {
       resume && remaining > 0 -> duration(remaining) + " left"
@@ -641,6 +696,7 @@ class LibraryPanel(
       setPadding(dp(8), dp(8), dp(8), dp(9))
       isFocusable = true
       isClickable = true
+      tag = "title:${title.id}"
       contentDescription = listOf(title.name, title.subtitle,
           if (title.resumeMs > 0) "continue watching" else "",
           if (title.played) "watched" else "", if (title.favorite) "favourite" else "")
@@ -722,6 +778,7 @@ class LibraryPanel(
   private fun showDetails(title: Title) {
     if (closed || mutationBusy) return
     selected = title
+    returnTo = "title:${title.id}"
     detailMessage = ""
     renderDetails()
   }
@@ -737,7 +794,7 @@ class LibraryPanel(
     detail = panel
     body.addView(panel, FrameLayout.LayoutParams(-1, -1))
     val top = row()
-    top.addView(button("‹  Library") { closeDetails() }, linear(136, 50))
+    top.addView(button("‹  Library") { closeDetails() }.apply { tag = "detail:back" }, linear(136, 50))
     top.addView(label("TITLE DETAILS", 13, muted, true).apply {
       gravity = Gravity.CENTER_VERTICAL or Gravity.END
       letterSpacing = .12f
@@ -764,15 +821,15 @@ class LibraryPanel(
         else -> "Browse titles"
       }, true) {
         openChildren(title)
-      }, linear(-1, 56))
+      }.apply { tag = "detail:primary" }, linear(-1, 56))
     } else {
       val play = row()
       play.addView(button(if (title.resumeMs > 0) "Resume  ·  ${position(title.resumeMs)}" else "Play now", true) {
         if (!closed && !mutationBusy) onPlay(selected ?: title, title.resumeMs > 0)
-      }, LinearLayout.LayoutParams(0, dp(56), 1f))
+      }.apply { tag = "detail:primary" }, LinearLayout.LayoutParams(0, dp(56), 1f))
       if (title.resumeMs > 0) play.addView(button("Start over") {
         if (!closed && !mutationBusy) onPlay(selected ?: title, false)
-      }, linear(140, 56).apply { leftMargin = dp(10) })
+      }.apply { tag = "detail:restart" }, linear(140, 56).apply { leftMargin = dp(10) })
       text.addView(play)
     }
     val actions = row()
@@ -782,6 +839,8 @@ class LibraryPanel(
     val watched = button(if (title.played) "✓  Watched" else "Mark watched") {
       mutate(title, version, false)
     }
+    favorite.tag = "detail:favorite"
+    watched.tag = "detail:watched"
     favorite.isEnabled = !mutationBusy
     watched.isEnabled = !mutationBusy
     actions.addView(favorite, LinearLayout.LayoutParams(0, dp(52), 1f))

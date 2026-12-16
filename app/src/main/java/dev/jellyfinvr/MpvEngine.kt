@@ -45,6 +45,8 @@ class MpvEngine(
     /** Worker thread: the list last sent to [onTracks] for this load, to skip repeats. */
     private var lastTracks: TrackList? = null
     @Volatile private var loadGeneration = 0L
+    /** Applied when the player is created and before every load, so audio never starts louder. */
+    @Volatile private var volume = Volume.DEFAULT
 
     private val observer = object : MPV.EventObserver {
         override fun event(eventId: Int, data: MPVNode) {
@@ -187,6 +189,7 @@ class MpvEngine(
         mpv.setPropertyString("vo", "gpu")
         mpv.setPropertyString("force-window", "yes")
         mpv.setPropertyBoolean("pause", false)
+        runCatching { mpv.setPropertyDouble("volume", volume.toDouble()) }
         // `start` applies to the next file loaded; put it back after a resumed play.
         if (startMs != null && startMs > 0) {
             mpv.setPropertyString("start", String.format(Locale.US, "%.3f", startMs / 1000.0))
@@ -234,6 +237,15 @@ class MpvEngine(
     override fun setSpeed(speed: Float) = enqueue {
         // `speed` is a player property, so it carries over to the next file loaded.
         player?.setPropertyDouble("speed", speed.coerceIn(Engine.MIN_SPEED, Engine.MAX_SPEED).toDouble())
+    }
+
+    override fun setVolume(percent: Int) {
+        volume = Volume.clamp(percent)
+        enqueue {
+            // An option-backed property: it also applies to files loaded later by this player.
+            runCatching { player?.setPropertyDouble("volume", volume.toDouble()) }
+                .onFailure { publish("libmpv: volume unavailable") }
+        }
     }
 
     override fun selectTrack(kind: TrackKind, id: String?) = enqueue {
@@ -411,6 +423,9 @@ class MpvEngine(
         option("hwdec", "mediacodec,mediacodec-copy")
         option("ao", "audiotrack,opensles")
         option("audio-channels", "stereo")
+        // Player-local software volume, capped at the source level (mpv allows 130 by default).
+        option("volume-max", "100")
+        option("volume", volume.toString())
         option("video-sync", "audio")
         option("cache", "yes")
         option("demuxer-max-bytes", "64MiB")

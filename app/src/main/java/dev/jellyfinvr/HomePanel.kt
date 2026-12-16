@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
@@ -25,7 +26,15 @@ internal class HomePanel(
     private val demo: () -> Unit,
     private val store: AccountStore = AccountStore(context.noBackupFilesDir)
 ) {
-    val view = FrameLayout(context)
+    val view: FrameLayout = object : FrameLayout(context) {
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) focus.hide()
+            return super.dispatchTouchEvent(event)
+        }
+    }
+    /** Controller highlight for the sign-in screen; the library keeps its own. */
+    private val focus = PanelFocus(view) { listOfNotNull(start) }
+    private var start: View? = null
     private val deviceId = context.getSharedPreferences("installation", Context.MODE_PRIVATE).let { settings ->
         settings.getString("id", null) ?: UUID.randomUUID().toString().also {
             settings.edit().putString("id", it).apply()
@@ -100,8 +109,10 @@ internal class HomePanel(
 
     private fun accounts(message: String = "", address: String = "") {
         if (closed) return
+        val stick = library?.focusedView != null
         library?.close()
         library = null
+        if (stick) focus.reveal()
         view.removeAllViews()
         generation++
         val row = LinearLayout(context).apply {
@@ -190,14 +201,18 @@ internal class HomePanel(
         login.setOnClickListener { signIn(false) }
         left.line(label("JellyfinVR", 46).apply { setTypeface(typeface, Typeface.BOLD) })
         left.line(label("Watch in passthrough or switch to a dark background.", 22, muted))
-        left.line(action("Play 30-second test clip", true) { accounts(); demo() })
+        val clip = action("Play 30-second test clip", true) { accounts(); demo() }
+        start = clip
+        left.line(clip)
         left.line(action("Open playback lab") { accounts(); lab() })
         if (profiles.isNotEmpty()) left.line(label("Saved profiles", 23))
         profiles.forEach { account ->
             val profile = LinearLayout(context)
-            profile.addView(action("${account.name}  ·  ${android.net.Uri.parse(account.server).host}") {
+            val open = action("${account.name}  ·  ${android.net.Uri.parse(account.server).host}") {
                 select(account)
-            }, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            if (start === clip) start = open
+            profile.addView(open, LinearLayout.LayoutParams(0, -2, 1f))
             profile.addView(action("Sign out") { remove(account) })
             left.line(profile)
         }
@@ -245,6 +260,9 @@ internal class HomePanel(
 
     private fun browse(account: Account) {
         generation++
+        val stick = focus.focused != null || library?.focusedView != null
+        focus.hide()
+        start = null
         library?.close()
         view.removeAllViews()
         val panel = LibraryPanel(context, account, { title, resume -> play(account, title, resume) },
@@ -256,15 +274,27 @@ internal class HomePanel(
             })
         library = panel
         view.addView(panel.view)
+        if (stick) panel.revealFocus()
     }
 
     fun refresh() = library?.refresh()
+
+    /**
+     * Moves or activates the controller highlight on the visible screen for a D-pad key code
+     * (up, down, left, right or centre). Returns false when the key was not used, such as left or
+     * right while a text field takes typing. Call on the main thread.
+     */
+    fun navigate(keyCode: Int): Boolean {
+        if (closed) return false
+        return library?.navigate(keyCode) ?: focus.navigate(keyCode)
+    }
 
     fun close() {
         closed = true
         generation++
         main.removeCallbacksAndMessages(null)
         library?.close()
+        focus.dispose()
         worker.shutdown()
     }
 }

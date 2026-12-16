@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import java.io.File
 import org.robolectric.annotation.GraphicsMode
 import android.os.Looper
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -76,6 +77,39 @@ class HomePanelTest {
             assertTrue(panel.view.descendants().filterIsInstance<TextView>().any {
                 it.text.toString().contains("https://")
             })
+        } finally {
+            panel.close()
+        }
+    }
+
+    @Test fun stickDrivesTheSignInScreen() {
+        var demos = 0
+        val panel = HomePanel(activity, { _, _, _ -> fail() }, {}, { demos++ }, store)
+        try {
+            activity.setContentView(panel.view)
+            waitFor { panel.view.descendants().filterIsInstance<EditText>().any { it.width > 0 } }
+            fun focused() = panel.view.descendants().firstOrNull { it.foreground != null }
+            fun press(key: Int) {
+                assertTrue(panel.navigate(key))
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            assertEquals("Play 30-second test clip", (focused() as TextView).text.toString())
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            assertEquals(1, demos)
+            val fields = panel.view.descendants().filterIsInstance<EditText>().toList()
+            repeat(6) {
+                if (focused() !is EditText) press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            }
+            assertTrue("right reaches the form", focused() in fields)
+            repeat(3) { if (focused() !== fields[0]) press(KeyEvent.KEYCODE_DPAD_UP) }
+            assertSame(fields[0], focused())
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            assertTrue("centre starts typing", fields[0].isFocused)
+            assertFalse(panel.navigate(KeyEvent.KEYCODE_DPAD_LEFT))
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            assertFalse(fields[0].isFocused)
+            assertTrue(focused() !== fields[0])
         } finally {
             panel.close()
         }

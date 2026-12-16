@@ -4,6 +4,7 @@ import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -68,10 +69,16 @@ class PlayerDeckTest {
         assertTrue(left)
     }
 
-    @Test fun compactTrackButtonsGoStraightToTheirChooser() {
+    @Test fun compactTrackButtonsReachTheirChooser() {
+        tap("Subtitles")
+        assertTrue(visible().any { it.text == "Done" })
+        assertTrue(views(deck).filterIsInstance<TextView>().any { it.isShown && it.text.startsWith("Start playback to choose subtitles") })
+        tap("Close settings")
+        // The speaker shows volume first; its second tap opens the audio tracks.
+        tap("Audio")
         tap("Audio")
         assertTrue(visible().any { it.text == "Done" })
-        assertTrue(views(deck).filterIsInstance<TextView>().any { it.isShown && it.text.startsWith("Start playback to choose") })
+        assertTrue(views(deck).filterIsInstance<TextView>().any { it.isShown && it.text.startsWith("Start playback to choose an audio") })
     }
 
     @Test fun labExposesSourceControlsRightAway() {
@@ -185,19 +192,87 @@ class PlayerDeckTest {
         assertEquals(100, views(HouseLights(activity, 500) {}).filterIsInstance<SeekBar>().single().progress)
     }
 
+    private fun slider() = views(frame).filterIsInstance<SeekBar>().singleOrNull { it.isShown && it.contentDescription == "Volume" }
+    private fun texts() = views(frame).filterIsInstance<TextView>().filter { it.isShown }.map { it.text.toString() }
+
+    @Test fun speakerShowsVolumeFirstThenAudioTracks() {
+        tap("Audio")
+        assertNotNull(slider())
+        assertTrue("100%" in texts())
+        assertTrue("Tap the speaker again for audio tracks" in texts())
+        // Still the compact bar: settings stays closed.
+        assertTrue(visible().none { it.text == "Close settings" })
+        tap("Audio")
+        assertNull(slider())
+        assertTrue(visible().any { it.text == "Close settings" })
+        assertTrue(texts().any { it.startsWith("Start playback to choose an audio track") })
+        // Back on the compact bar, the speaker starts with the slider again.
+        tap("Close settings")
+        tap("Audio")
+        assertNotNull(slider())
+    }
+
+    @Test fun quickVolumeIsDismissibleAndClosesWithTheBar() {
+        tap("Audio")
+        tap("Close volume")
+        assertNull(slider())
+        tap("Audio")
+        playback.onPlaying(true)
+        main.idleFor(Duration.ofSeconds(5))
+        assertNotNull(slider())
+        main.idleFor(Duration.ofSeconds(1))
+        assertEquals(listOf(true), changes)
+        deck.restored()
+        assertNull(slider())
+        tap("Audio")
+        tap("Hide")
+        assertNull(slider())
+        tap("Audio")
+        tap("More")
+        assertNull(slider())
+    }
+
+    @Test fun draggingVolumeHoldsTheBar() {
+        tap("Audio")
+        playback.onPlaying(true)
+        touch(deck, MotionEvent.ACTION_DOWN, 150f)
+        main.idleFor(Duration.ofSeconds(9))
+        assertTrue(changes.isEmpty())
+        assertNotNull(slider())
+        touch(deck, MotionEvent.ACTION_CANCEL, 150f)
+        main.idleFor(Duration.ofSeconds(6))
+        assertEquals(listOf(true), changes)
+    }
+
+    private fun snapshot(name: String) {
+        frame.measure(View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY))
+        frame.layout(0, 0, 1200, 720)
+        val image = Bitmap.createBitmap(1200, deck.height, Bitmap.Config.ARGB_8888)
+        frame.draw(Canvas(image))
+        val file = File("build/reports/panels/$name.png")
+        file.parentFile!!.mkdirs()
+        file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        image.recycle()
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun quickVolumeIsLargeAndReadable() {
+        val timeline = views(deck).filterIsInstance<SeekBar>().single { it.isShown }.parent as Timeline
+        timeline.update(3_675_000L, 8_107_000L)
+        tap("Audio")
+        val bar = slider()!!
+        repeat(7) { bar.onKeyDown(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT)) }
+        main.idle()
+        snapshot("quick-volume")
+        assertTrue("65%" in texts())
+        assertTrue(bar.height >= 76)
+        assertTrue(visible().all { it.height >= 76 })
+        assertTrue(deck.height <= 400)
+    }
+
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test fun compactKeepsLargeTargetsInAShortBar() {
-        fun snapshot(name: String) {
-            frame.measure(View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY))
-            frame.layout(0, 0, 1200, 720)
-            val image = Bitmap.createBitmap(1200, deck.height, Bitmap.Config.ARGB_8888)
-            frame.draw(Canvas(image))
-            val file = File("build/reports/panels/$name.png")
-            file.parentFile!!.mkdirs()
-            file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            image.recycle()
-        }
         val timeline = views(deck).filterIsInstance<SeekBar>().single { it.isShown }.parent as Timeline
         timeline.update(3_675_000L, 8_107_000L)
         snapshot("compact")

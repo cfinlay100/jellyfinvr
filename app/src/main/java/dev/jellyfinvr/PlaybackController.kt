@@ -104,6 +104,10 @@ class PlaybackController(private val activity: Activity) {
     private var subtitleDelayMs = 0L
     private var trackSource: String? = null
     private val chooser = TrackChooser(activity, ::pickTrack, ::shiftSubtitles, ::closeChooser)
+    private val volumeStore = VolumeStore(activity)
+    /** Player-local volume; every engine gets it before its first sound. */
+    private var volume = volumeStore.load()
+    private val quickVolume = QuickVolume(activity, ::changeVolume, volumeStore::save, ::closeVolume)
     private val notice = TextView(activity).apply {
         textSize = 19f
         typeface = DeckStyle.MEDIUM
@@ -207,7 +211,10 @@ class PlaybackController(private val activity: Activity) {
                 transport = row {
                     cluster(Gravity.START) {
                         icon(Glyph.BACK) { onBack() }
-                        icon(Glyph.HIDE) { onHide() }
+                        icon(Glyph.HIDE) {
+                            closeVolume()
+                            onHide()
+                        }
                     }
                     icon(Glyph.REWIND, SKIP_DP, 42) { skip(-10) }
                     playButton = glyphButton(activity, Glyph.PLAY, dp(48), DeckStyle.INK, DeckStyle.INK, dp(6)).apply {
@@ -219,11 +226,12 @@ class PlaybackController(private val activity: Activity) {
                     })
                     icon(Glyph.FORWARD, SKIP_DP, 42) { skip(10) }
                     cluster(Gravity.END) {
-                        quickAudio = icon(Glyph.AUDIO) { quickChooser(TrackKind.AUDIO) }
+                        quickAudio = icon(Glyph.AUDIO) { speaker() }
                         quickSubtitles = icon(Glyph.SUBTITLES) { quickChooser(TrackKind.SUBTITLE) }
                         more = icon(Glyph.SETTINGS) { onMore() }
                     }
                 }
+                addView(quickVolume, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(2), dp(8), dp(2), 0) })
                 options = row {
                     button("Slower") { changeSpeed(PlaybackUi.slower(speed)) }
                     speedButton = button("1×", 0.8f) { changeSpeed(1f) }
@@ -247,6 +255,7 @@ class PlaybackController(private val activity: Activity) {
 
     internal fun compact(enabled: Boolean) {
         compact = enabled
+        closeVolume()
         if (enabled && chooser.state != null) closeChooser()
         for (quick in listOf(more, quickAudio, quickSubtitles)) quick.visibility = if (enabled) View.VISIBLE else View.GONE
         sources.visibility = if (enabled) View.GONE else View.VISIBLE
@@ -426,6 +435,8 @@ class PlaybackController(private val activity: Activity) {
             subtitleDelayMs = 0
         }
         tracksRestored = false
+        // Before the source loads, so it never starts at the engine's default level.
+        player.setVolume(volume)
         if (item == null) {
             val from = labStartMs
             labStartMs = 0
@@ -567,6 +578,28 @@ class PlaybackController(private val activity: Activity) {
         subtitleDelayMs = TrackUi.stepDelay(subtitleDelayMs, deltaMs)
         engine?.takeIf { it.canDelaySubtitles }?.setSubtitleDelay(subtitleDelayMs)
         refreshChooser()
+    }
+
+    /** First tap on the compact speaker shows the volume slider; the next opens the audio tracks. */
+    private fun speaker() {
+        if (compact && !quickVolume.open) {
+            quickVolume.show(volume)
+            quickAudio.backgroundTintList = theatreTint(ACTIVE)
+            return
+        }
+        closeVolume()
+        quickChooser(TrackKind.AUDIO)
+    }
+
+    private fun changeVolume(percent: Int) {
+        volume = Volume.clamp(percent)
+        engine?.setVolume(volume)
+    }
+
+    /** Also used when the bar hides itself, so the slider never reappears on its own. */
+    internal fun closeVolume() {
+        quickVolume.hide()
+        if (built) quickAudio.backgroundTintList = theatreTint(DeckStyle.SURFACE)
     }
 
     /** The compact bar opens playback settings with the list already showing. */

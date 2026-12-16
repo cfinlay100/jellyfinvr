@@ -1,96 +1,197 @@
 package dev.jellyfinvr
 
+import android.os.SystemClock
+import com.meta.spatial.core.Entity
 import com.meta.spatial.core.Query
+import com.meta.spatial.core.Quaternion
 import com.meta.spatial.core.SystemBase
 import com.meta.spatial.runtime.ButtonBits
 import com.meta.spatial.toolkit.Controller
 import com.meta.spatial.toolkit.ControllerType
+import com.meta.spatial.toolkit.getAbsoluteTransform
 
-internal enum class PanelAction { TOGGLE_PLAY, REVEAL, RECENTER }
-
-/** Use press edges for shortcuts. Finish the opening click before making the panel interactive. */
-internal class PanelShortcuts {
-    private var waitingForRelease = false
-
-    fun handle(
-        inPlayer: Boolean,
-        hidden: Boolean,
-        togglePressed: Boolean,
-        revealPressed: Boolean,
-        pointerPressed: Boolean,
-        pointerHeld: Boolean,
-        recenterPressed: Boolean,
-    ): PanelAction? {
-        if (!inPlayer || !hidden) waitingForRelease = false
-        if (inPlayer && togglePressed) {
-            waitingForRelease = false
-            return PanelAction.TOGGLE_PLAY
-        }
-        if (recenterPressed) {
-            waitingForRelease = false
-            return PanelAction.RECENTER
-        }
-        if (!inPlayer || !hidden) return null
-        if (revealPressed || pointerPressed) waitingForRelease = true
-        if (!waitingForRelease || pointerHeld) return null
-        waitingForRelease = false
-        return PanelAction.REVEAL
-    }
-
-    fun reset() { waitingForRelease = false }
+internal enum class PanelAction {
+    TOGGLE_PLAY, REVEAL, CENTRE, SELECT, UP, DOWN, LEFT, RIGHT, ZOOM_IN, ZOOM_OUT, RESET_SIZE
 }
 
-/** Controller state is available even when the UI ray and all interactive panels are hidden. */
+/** Press immediately, then repeat at a steady rate independent of headset refresh. */
+internal class StickRepeat {
+    private var held: PanelAction? = null
+    private var repeatAt = 0L
+    private var blocked = false
+
+    fun blockUntilNeutral() {
+        held = null
+        blocked = true
+    }
+
+    fun step(mode: PanelMode, direction: PanelAction?, now: Long): PanelAction? {
+        if (direction == null) blocked = false
+        if (blocked) return null
+        val action = when (mode) {
+            PanelMode.LIBRARY -> direction
+            PanelMode.CINEMA -> null
+            PanelMode.FLOATING -> when (direction) {
+                PanelAction.UP -> PanelAction.ZOOM_IN
+                PanelAction.DOWN -> PanelAction.ZOOM_OUT
+                else -> null
+            }
+        }
+        val fresh = held != action
+        held = action
+        if (action == null || (!fresh && now < repeatAt)) return null
+        repeatAt = now + if (fresh) 340L else 110L
+        return action
+    }
+}
+
+/** Wait for trigger release so the opening press cannot accidentally click the restored bar. */
+internal class PanelShortcuts {
+    private var waitingForRelease = false
+    private val stick = StickRepeat()
+
+    fun handle(
+        mode: PanelMode, hidden: Boolean, togglePressed: Boolean, revealPressed: Boolean,
+        pointerPressed: Boolean, pointerHeld: Boolean, stickClicked: Boolean,
+        direction: PanelAction?, now: Long,
+    ): PanelAction? {
+        val library = mode == PanelMode.LIBRARY
+        if (library || !hidden) waitingForRelease = false
+        if (togglePressed || stickClicked) {
+            waitingForRelease = false
+            stick.blockUntilNeutral()
+            return when {
+                library -> PanelAction.SELECT
+                togglePressed -> PanelAction.TOGGLE_PLAY
+                mode == PanelMode.FLOATING -> PanelAction.RESET_SIZE
+                else -> PanelAction.REVEAL
+            }
+        }
+        if (revealPressed && (library || (!hidden && mode == PanelMode.FLOATING))) return PanelAction.CENTRE
+        if (!library && hidden) {
+            if (revealPressed || pointerPressed) waitingForRelease = true
+            if (waitingForRelease && !pointerHeld) {
+                waitingForRelease = false
+                return PanelAction.REVEAL
+            }
+        }
+        return stick.step(mode, direction, now)
+    }
+
+    fun reset() {
+        waitingForRelease = false
+        stick.blockUntilNeutral()
+    }
+}
+
+/** A grip keeps ownership until release. The first sample anchors the drag without snapping. */
+internal class GripDrag<T> {
+    private var owner: T? = null
+    private var last: Aim? = null
+    val active get() = owner != null
+
+    fun follows(id: T, pressed: Boolean, held: Boolean): Boolean {
+        if (owner == null && pressed) owner = id
+        return held && id == owner
+    }
+
+    fun sample(point: Aim?): Aim? {
+        val previous = last
+        last = point
+        return if (point != null && previous != null && previous != point) point - previous else null
+    }
+
+    fun release() {
+        owner = null
+        last = null
+    }
+}
+
 internal class QuestInput(
     private val focused: () -> Boolean,
-    private val inPlayer: () -> Boolean,
+    private val mode: () -> PanelMode,
     private val hidden: () -> Boolean,
     private val action: (PanelAction) -> Unit,
-    private val updateGrab: () -> Unit,
+    private val grab: (Boolean) -> Unit,
+    private val grabFrame: () -> Quaternion?,
+    private val move: (Aim) -> Unit,
 ) : SystemBase() {
     private val shortcuts = PanelShortcuts()
     private val controllers = Query.where { has(Controller.id) }
     private val toggle = ButtonBits.ButtonA or ButtonBits.ButtonX
     private val reveal = ButtonBits.ButtonB or ButtonBits.ButtonY
-    private val recenter = ButtonBits.ButtonThumbLClick or ButtonBits.ButtonThumbRClick
-    private val pointer = ButtonBits.ButtonTriggerL or ButtonBits.ButtonTriggerR or
-        ButtonBits.ButtonSqueezeL or ButtonBits.ButtonSqueezeR
+    private val stickClick = ButtonBits.ButtonThumbLClick or ButtonBits.ButtonThumbRClick
+    private val trigger = ButtonBits.ButtonTriggerL or ButtonBits.ButtonTriggerR
+    private val squeeze = ButtonBits.ButtonSqueezeL or ButtonBits.ButtonSqueezeR
+    private val up = ButtonBits.ButtonThumbLU or ButtonBits.ButtonThumbRU
+    private val down = ButtonBits.ButtonThumbLD or ButtonBits.ButtonThumbRD
+    private val left = ButtonBits.ButtonThumbLL or ButtonBits.ButtonThumbRL
+    private val right = ButtonBits.ButtonThumbLR or ButtonBits.ButtonThumbRR
+    private val drag = GripDrag<Entity>()
+    private var worldToGrab: Quaternion? = null
+    private var previousMode: PanelMode? = null
+
+    private fun release() {
+        if (drag.active) {
+            drag.release()
+            grab(false)
+        }
+    }
 
     override fun execute() {
-        if (!focused()) {
+        val current = mode()
+        if (!focused() || previousMode != current) {
+            release()
             shortcuts.reset()
-            return
+            previousMode = current
+            if (!focused()) return
         }
-        updateGrab()
         var pressed = 0
+        var buttons = 0
         var pointerHeld = false
         var pointerPressed = false
+        var dragging = false
         for (entity in controllers.eval()) {
             if (!entity.isLocal()) continue
             val controller = entity.getComponent<Controller>()
             if (!controller.isActive) continue
-            val down = controller.buttonState
-            val edge = down and controller.changedButtons
-            // A pinch may share a face-button bit. It should never toggle the film.
+            val state = controller.buttonState
+            val edge = state and controller.changedButtons
             val physical = controller.type == ControllerType.CONTROLLER
-            if (physical) pressed = pressed or edge
-            val click = if (physical) pointer else pointer or toggle or reveal
-            pointerHeld = pointerHeld || (down and click != 0)
+            if (physical) {
+                pressed = pressed or edge
+                buttons = buttons or state
+                if (current != PanelMode.CINEMA) {
+                    val wasActive = drag.active
+                    if (drag.follows(entity, edge and squeeze != 0, state and squeeze != 0)) {
+                        dragging = true
+                        if (!wasActive) {
+                            // A controls-only drag uses the reclined picture as its reference frame.
+                            worldToGrab = grabFrame()?.inverse()
+                            grab(true)
+                        }
+                        val pose = getAbsoluteTransform(entity)
+                        // A point along the ray responds to both wrist turns and hand translation.
+                        val endpoint = pose.t + pose.forward() * 1.5f
+                        val point = worldToGrab?.times(endpoint) ?: endpoint
+                        drag.sample(Aim.fromPoint(point.x, point.y, point.z))?.let(move)
+                    }
+                }
+            }
+            val click = if (physical) trigger else trigger or toggle or reveal
+            pointerHeld = pointerHeld || (state and click != 0)
             pointerPressed = pointerPressed || (edge and click != 0)
         }
-        shortcuts.handle(inPlayer(), hidden(), pressed and toggle != 0, pressed and reveal != 0,
-            pointerPressed, pointerHeld, pressed and recenter != 0)?.let(action)
+        if (!dragging) release()
+        val direction = when {
+            buttons and up != 0 -> PanelAction.UP
+            buttons and down != 0 -> PanelAction.DOWN
+            buttons and left != 0 -> PanelAction.LEFT
+            buttons and right != 0 -> PanelAction.RIGHT
+            else -> null
+        }
+        shortcuts.handle(current, hidden(), pressed and toggle != 0, pressed and reveal != 0,
+            pointerPressed, pointerHeld, pressed and stickClick != 0, direction, SystemClock.uptimeMillis())
+            ?.let(action)
     }
-}
-
-/** Keep each hand-placed pose for the session. A null pose follows the automatic layout. */
-internal class PanelPositions<T> {
-    private var library: T? = null
-    private var player: T? = null
-
-    fun save(watching: Boolean, pose: T?) {
-        if (watching) player = pose else library = pose
-    }
-
-    fun get(watching: Boolean): T? = if (watching) player else library
 }

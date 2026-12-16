@@ -45,6 +45,7 @@ internal enum class Glyph(val label: String) {
     REWIND("−10 s"), FORWARD("+10 s"),
     BACK("Back"), HIDE("Hide"), SETTINGS("More"),
     AUDIO("Audio"), SUBTITLES("Subtitles"),
+    CLOSE("Close volume"),
 }
 
 /**
@@ -156,6 +157,11 @@ internal class GlyphDrawable(
                 canvas.drawLine(13.2f, 10.5f, 17.2f, 10.5f, line)
                 canvas.drawLine(6.8f, 14.5f, 13.8f, 14.5f, line)
                 canvas.drawLine(16.4f, 14.5f, 17.2f, 14.5f, line)
+            }
+            Glyph.CLOSE -> {
+                line.strokeWidth = 2.6f
+                canvas.drawLine(6.5f, 6.5f, 17.5f, 17.5f, line)
+                canvas.drawLine(17.5f, 6.5f, 6.5f, 17.5f, line)
             }
         }
         canvas.restore()
