@@ -20,6 +20,7 @@ import com.meta.spatial.core.Pose
 import com.meta.spatial.core.Quaternion
 import com.meta.spatial.core.SpatialFeature
 import com.meta.spatial.core.Vector3
+import com.meta.spatial.runtime.DepthTest
 import com.meta.spatial.runtime.ReferenceSpace
 import com.meta.spatial.runtime.SessionState
 import com.meta.spatial.toolkit.AppSystemActivity
@@ -152,7 +153,7 @@ class QuestActivity : AppSystemActivity() {
 
     screenEntity = Entity.create(
         listOf(
-            Panel(VIDEO_PANEL),
+            Panel(VIDEO_PANEL, MeshCollision.NoCollision),
             Transform(Pose(Vector3(0f, 0f, SCREEN_DISTANCE), Quaternion(0f, 0f, 0f))),
         ),
     )
@@ -297,6 +298,13 @@ class QuestActivity : AppSystemActivity() {
                     // The SDK default also clicks with A/X, which are dedicated transport keys.
                     input = PanelInputOptions(clickButtons = ButtonBits.ButtonTriggerL or ButtonBits.ButtonTriggerR),
                 )
+              },
+              panelSetupWithRootView = { _, panel, _ ->
+                // Video and captions use layer 0. The panel mask must also clear nearer cinema
+                // geometry, while retaining the normal transparent pixels and pointer rendering.
+                panel.panelShapeConfig?.layerConfig?.zIndex = 1 // Retain priority on surface resize.
+                panel.layer?.setZIndex(1)
+                panel.materials?.forEach { it.setDepthTest(DepthTest.ALWAYS) }
               },
           ),
       )
