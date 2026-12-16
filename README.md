@@ -43,9 +43,7 @@ Standalone Quest 3 client for Jellyfin. This test build includes a floating libr
 - Start flat or use **More curve** and **Flatter** in 15° steps up to 60°. The picture and Media3 captions follow the curve together. Picture settings persist across restarts.
 - Under **More → Screen**, adjust size, distance and tilt, then choose **Save…** and a preset slot. Tap Couch, Desk, Bed or Cinema to recall a position. Cinema starts as a large screen set well back.
 
-## Screen light and playback checks
-
-Under **More → Cinema**, choose Cinema and raise **Screen light** from 0%. The side walls and ceiling follow the visible left, right and top edges of the movie. House lights set the underlying brightness. The app samples a 32 × 18 copy of the video surface at most five times per second and smooths the colours. No camera input or saved images are involved. Zero disables sampling. Some video surfaces may refuse copying. If the unavailable message appears, try the other player or turn the level down to zero and raise it again.
+## Playback checks
 
 Under **More → Playback**, choose a path for a film or episode.
 
@@ -61,7 +59,7 @@ Tap the selected server path again to leave it. The two copy paths keep the sour
 
 **Load external subtitles** looks for Jellyfin text tracks (SRT, WebVTT, ASS and SSA). Tap **Add … & play** to restart with the files, then choose a track under Subtitles. Downloads are limited to 16 tracks and 24 MiB per title. The client removes temporary files when leaving the title. Embedded PGS and VobSub support depends on the engine. Test styled subtitles in mpv and use Media3 for adjustable caption depth.
 
-The player requests a suitable headset refresh rate as the video frame rate or playback speed changes. Open **More → Playback** and look beside the player name for the current display rate in Hz. It updates with the player statistics and stays blank when the runtime cannot confirm the rate. Check 24 fps material at 72 Hz, 30 fps at 90 Hz and 60 fps at 120 Hz. Compare a 25 fps sample separately because none of the four candidate rates is an exact multiple. Compare Cinema at zero and nonzero Screen light using the same film segment.
+The player requests a suitable headset refresh rate as the video frame rate or playback speed changes. Open **More → Playback** and look beside the player name for the current display rate in Hz. It updates with the player statistics and stays blank when the runtime cannot confirm the rate. Check 24 fps material at 72 Hz, 30 fps at 90 Hz and 60 fps at 120 Hz. Compare a 25 fps sample separately because none of the four candidate rates is an exact multiple.
 
 ## Build and install
 
