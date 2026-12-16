@@ -67,7 +67,7 @@ class PreviewPlaybackTest {
     }
 
     private val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-    private val controller = PlaybackController(activity)
+    private val controller = PlaybackController(activity).apply { decide = null }
     private val engines = mutableListOf<FakeEngine>()
     private val account = Account("http://127.0.0.1:9", "4d9a8e7f6b5c4a3b2c1d0e9f8a7b6c5d", "alice",
         "3f6c1a9e2b8d4f7a0c5e1b9d2a6f8c40", "quest-0f1e2d3c")

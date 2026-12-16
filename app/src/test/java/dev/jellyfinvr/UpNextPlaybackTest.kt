@@ -50,7 +50,7 @@ class UpNextPlaybackTest {
     }
 
     private val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-    private val controller = PlaybackController(activity)
+    private val controller = PlaybackController(activity).apply { decide = null }
     private val engines = mutableListOf<FakeEngine>()
     private val texture = SurfaceTexture(0)
     private val account = Account("http://127.0.0.1:9", "4d9a8e7f6b5c4a3b2c1d0e9f8a7b6c5d", "alice",
@@ -215,6 +215,27 @@ class UpNextPlaybackTest {
         assertFalse("Chapters" in buttons())
     }
 
+    @Test fun originalOnlySkipsAutomaticNegotiationOnNewTitles() {
+        controller.compatibility = { _, _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
+        PlaybackDefaults(activity).autoFallback = false
+        val requests = mutableListOf<String>()
+        controller.decide = { _, id ->
+            requests += id
+            PlaybackNegotiation.Decision.Convert("HDR10")
+        }
+        open(first)
+        settle { engines.isNotEmpty() }
+        assertTrue(requests.isEmpty())
+        assertFalse(controller.strictHardware())
+        assertTrue("Original only" in buttons())
+        assertFalse(buttons().any { it.startsWith("Converted:") })
+        tap("Original only")
+        open(second)
+        settle { "Compatibility ✓" in buttons() }
+        assertEquals(listOf(second.id), requests)
+        assertTrue("Compatibility ✓" in buttons())
+    }
+
     @Test fun originalOnlyPersistsAndStillAllowsManualConversion() {
         controller.compatibility = { _, _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
         open(first)
@@ -323,33 +344,99 @@ class UpNextPlaybackTest {
             java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8"
         }
         open(first)
-        // On the original file the choice is saved for later without restarting anything.
-        tap("Converted: 1080p · 10 Mbps")
-        idle()
-        assertEquals(1, engines.size)
-        assertTrue(buttons().contains("Converted: 720p · 4 Mbps"))
+        // The original plays as it is, so there's no quality to pick.
+        assertFalse(buttons().any { it.startsWith("Converted:") })
         tap("Compatibility")
         settle { engines.size == 2 }
-        tap("Converted: 720p · 4 Mbps")
+        tap("Converted: 1080p · 10 Mbps")
         settle { engines.size == 3 }
-        assertEquals(listOf(CompatQuality.MEDIUM, CompatQuality.LOW), asked)
+        assertEquals(listOf(CompatQuality.STANDARD, CompatQuality.MEDIUM), asked)
         // Once the converted title has ended, the choice is only saved; nothing replays.
         engines.last().onEnded()
         idle()
-        tap("Converted: 480p · 1.5 Mbps")
+        tap("Converted: 720p · 4 Mbps")
         idle()
         assertEquals(3, engines.size)
-        tap("Converted: 1080p · 20 Mbps")
-        tap("Converted: 1080p · 10 Mbps")
-        tap("Converted: 720p · 4 Mbps")
-        // The choice is remembered by a new controller.
-        val again = PlaybackController(activity)
-        again.compatibility = controller.compatibility
-        again.extras = { _, _ -> PlaybackController.Extras(emptyList(), null) }
-        again.openTitle(account, first, resume = false)
+        assertEquals(CompatQuality.LOW, CompatQualityStore(activity).quality)
+        // Back on the original, the button goes away again.
+        tap("Compatibility ✓")
+        settle { engines.size == 4 }
+        assertFalse(buttons().any { it.startsWith("Converted:") })
+        CompatQualityStore(activity).quality = CompatQuality.DEFAULT
+    }
+
+    @Test fun theServerChoosesConversionBeforeTheFirstStart() {
+        val opened = mutableListOf<String>()
+        val asked = mutableListOf<String>()
+        controller.compatibility = { _, id, _ ->
+            opened += id
+            java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8"
+        }
+        controller.decide = { _, id ->
+            asked += id
+            PlaybackNegotiation.Decision.Convert("HEVC 10-bit HDR10")
+        }
+        open(first)
+        settle { engines.size == 1 }
+        assertEquals(listOf(first.id), asked)
+        assertEquals(listOf(first.id), opened)
+        assertTrue(buttons().contains("Compatibility ✓"))
+        assertTrue(shown().any { it.startsWith("The headset can't decode this HEVC 10-bit HDR10 video in hardware") })
+        // Turning it off plays the original without asking again, and a failure there doesn't loop.
+        tap("Compatibility ✓")
+        settle { engines.size == 2 }
+        assertEquals(listOf(first.id), asked)
+        assertEquals(listOf(first.id), opened)
+        engines.last().onFailed(PlaybackFailure.DECODER)
         idle()
-        assertTrue(views(again.controls()).filterIsInstance<Button>().any { it.text == "Converted: 480p · 1.5 Mbps" })
-        again.close()
+        Thread.sleep(50)
+        idle()
+        assertEquals(2, engines.size)
+    }
+
+    @Test fun originalsTheHeadsetCanDecodeMustStayInHardware() {
+        controller.compatibility = { _, _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
+        var answer: PlaybackNegotiation.Decision = PlaybackNegotiation.Decision.Original
+        controller.decide = { _, _ -> answer }
+        open(first)
+        settle { engines.size == 1 }
+        assertFalse(buttons().contains("Compatibility ✓"))
+        assertTrue(controller.strictHardware())
+        // A failed decision plays the original too.
+        answer = PlaybackNegotiation.Decision.Unknown
+        open(second)
+        settle { engines.size == 2 }
+        assertFalse(buttons().contains("Compatibility ✓"))
+        // Once the server converts, or the viewer insists on the original, the limit is off.
+        tap("Compatibility")
+        settle { engines.size == 3 }
+        assertFalse(controller.strictHardware())
+        tap("Compatibility ✓")
+        settle { engines.size == 4 }
+        assertTrue(controller.strictHardware())
+        engines.last().onFailed(PlaybackFailure.DECODER)
+        settle { engines.size == 5 }
+        tap("Compatibility ✓")
+        settle { engines.size == 6 }
+        assertFalse(controller.strictHardware())
+    }
+
+    @Test fun aSlowDecisionForAnOldTitleIsIgnored() {
+        controller.compatibility = { _, _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
+        val gate = java.util.concurrent.CountDownLatch(1)
+        controller.decide = { _, id ->
+            if (id == first.id) gate.await()
+            if (id == first.id) PlaybackNegotiation.Decision.Convert(null) else PlaybackNegotiation.Decision.Original
+        }
+        controller.openTitle(account, first, resume = true)
+        idle()
+        controller.openTitle(account, second, resume = true)
+        settle { engines.size == 1 }
+        gate.countDown()
+        Thread.sleep(50)
+        idle()
+        assertEquals(1, engines.size)
+        assertFalse(buttons().contains("Compatibility ✓"))
     }
 
     @Test fun networkFailuresDoNotFallBack() {
