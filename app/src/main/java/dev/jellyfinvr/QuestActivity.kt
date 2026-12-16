@@ -58,8 +58,10 @@ class QuestActivity : AppSystemActivity() {
     PlaybackController(this).also { controller ->
       controller.onReported = { if (!watching) home?.refresh() }
       controller.onAspect = { ratio ->
-        if (watching && ratio != displayLayout.aspect) {
-          displayLayout = displayLayout.copy(aspect = ratio).clamped()
+        sourceAspect = ratio
+        val shown = aspectChoice.applied(ratio)
+        if (watching && shown != displayLayout.aspect) {
+          displayLayout = displayLayout.copy(aspect = shown).clamped()
           // Recalculate the maximum picture bounds when the source aspect changes.
           layoutScene()
         }
@@ -87,6 +89,10 @@ class QuestActivity : AppSystemActivity() {
   private val cinema = CinemaStage.spatial()
   private var sceneReady = false
   private var displayLayout = ScreenLayout()
+  /** The source's own shape, and the viewer's saved choice of how to show it. */
+  private var sourceAspect = ScreenLayout.BASE_ASPECT
+  private var aspectChoice = AspectChoice.ORIGINAL
+  private var aspectButtons = emptyMap<AspectChoice, Button>()
   private var deck: PlayerDeck? = null
   private var lights: HouseLights? = null
   private var roomNote: TextView? = null
@@ -138,6 +144,7 @@ class QuestActivity : AppSystemActivity() {
         subtitleOffset = prefs.getFloat("subtitleOffset", ScreenLayout.DEFAULT_SUBTITLE_OFFSET),
     ).clamped()
     brightness = prefs.getInt("houseLights", 65).coerceIn(0, 100)
+    aspectChoice = AspectChoice.restore(prefs.getString(AspectChoice.PREF, null))
     surroundings = Surroundings.restore(
         prefs.getString(Surroundings.PREF, null), prefs.getBoolean(Surroundings.LEGACY_PREF, true))
   }
@@ -413,6 +420,15 @@ class QuestActivity : AppSystemActivity() {
       }
     }
     screen.line {
+      aspectButtons = AspectChoice.values().associateWith { choice ->
+        tap(choice.label) {
+          aspectChoice = choice
+          prefs.edit().putString(AspectChoice.PREF, choice.key).apply()
+          adjust { it.copy(aspect = choice.applied(sourceAspect)) }
+        }
+      }
+    }
+    screen.line {
       slotButtons = PresetSlot.values().associateWith { slot -> tap(slot.label) { usePreset(slot) } }
       saveButton = tap("Save…") { armSave(!saveArmed) }
       resetSlotsButton = tap("Reset slots") {
@@ -643,6 +659,7 @@ class QuestActivity : AppSystemActivity() {
         environment.cinema -> "Adjust the auditorium lighting without changing picture brightness."
         else -> "Choose Cinema to adjust the house lights."
       }
+      aspectButtons.forEach { (choice, button) -> button.backgroundTintList = if (choice == aspectChoice) active else idle }
       passthroughButton?.backgroundTintList = if (current == Surroundings.PASSTHROUGH) active else idle
       voidButton?.backgroundTintList = if (current == Surroundings.VOID) active else idle
       cinemaButton?.backgroundTintList = if (current == Surroundings.CINEMA) active else idle
