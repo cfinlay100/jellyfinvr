@@ -1,7 +1,6 @@
 package dev.jellyfinvr
 
 import android.app.Activity
-import android.content.res.ColorStateList
 import android.graphics.Color
 import android.net.Uri
 import android.view.Gravity
@@ -63,6 +62,20 @@ class PlaybackController(private val activity: Activity) {
     /** Lab clips start from the beginning, except when scrubbing a finished clip. */
     private var labStartMs = 0L
     private var built = false
+    internal var onMore: () -> Unit = {}
+    internal var onBack: () -> Unit = {}
+    internal var onHide: () -> Unit = {}
+    internal var onPlaying: (Boolean) -> Unit = {}
+    internal var running = false
+        private set(value) {
+            if (field == value) return
+            field = value
+            onPlaying(value)
+        }
+    private var compact = false
+    private lateinit var sources: LinearLayout
+    private lateinit var options: LinearLayout
+    private lateinit var more: Button
     private lateinit var inputs: LinearLayout
     private lateinit var heading: TextView
     private lateinit var sourceButton: Button
@@ -89,12 +102,12 @@ class PlaybackController(private val activity: Activity) {
     private var trackSource: String? = null
     private val chooser = TrackChooser(activity, ::pickTrack, ::shiftSubtitles, ::closeChooser)
     private val notice = TextView(activity).apply {
-        textSize = 17f
+        textSize = 20f
         setTextColor(Color.rgb(255, 196, 92))
         visibility = View.GONE
     }
     private val status = TextView(activity).apply {
-        textSize = 13f
+        textSize = 20f
         setTextColor(Color.rgb(196, 204, 212))
         maxLines = 7
         text = "Preparing video surface…"
@@ -105,15 +118,16 @@ class PlaybackController(private val activity: Activity) {
     private fun LinearLayout.button(label: String, weight: Float = 1f, action: Button.() -> Unit): Button =
         Button(activity).apply {
             setTextColor(Color.WHITE)
-            backgroundTintList = ColorStateList.valueOf(IDLE)
+            theatreButton()
+            backgroundTintList = theatreTint(IDLE)
             text = label
-            textSize = 16f
+            textSize = 22f
             isAllCaps = false
             maxLines = 1
             minWidth = 0
             minimumWidth = 0
             setOnClickListener { action() }
-        }.also { addView(it, LinearLayout.LayoutParams(0, dp(56), weight).apply { setMargins(dp(2), 0, dp(2), 0) }) }
+        }.also { addView(it, LinearLayout.LayoutParams(0, dp(80), weight).apply { setMargins(dp(2), 0, dp(2), 0) }) }
 
     private fun LinearLayout.row(block: LinearLayout.() -> Unit): LinearLayout =
         LinearLayout(activity).apply {
@@ -126,13 +140,13 @@ class PlaybackController(private val activity: Activity) {
             addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 heading = TextView(activity).apply {
-                    setTextColor(Color.rgb(114, 234, 221))
-                    textSize = 21f
+                    setTextColor(Color.rgb(255, 218, 161))
+                    textSize = 26f
                     maxLines = 1
                     ellipsize = android.text.TextUtils.TruncateAt.END
                 }
                 addView(heading)
-                row {
+                sources = row {
                     inputs = LinearLayout(activity).apply {
                         clipButton = button("Demo") {
                             stop()
@@ -166,9 +180,14 @@ class PlaybackController(private val activity: Activity) {
                 timeline = Timeline(activity, ::scrub).apply { setPadding(dp(4), dp(6), dp(4), dp(6)) }
                 addView(timeline)
                 transport = row {
+                    button("Back") { onBack() }
                     button("−10 s") { skip(-10) }
                     playButton = button("Play", 1.2f) { togglePlay() }
                     button("+10 s") { skip(10) }
+                    more = button("More") { onMore() }
+                    button("Hide") { onHide() }
+                }
+                options = row {
                     button("Slower") { changeSpeed(PlaybackUi.slower(speed)) }
                     speedButton = button("1×", 0.8f) { changeSpeed(1f) }
                     button("Faster") { changeSpeed(PlaybackUi.faster(speed)) }
@@ -180,12 +199,24 @@ class PlaybackController(private val activity: Activity) {
                 addView(notice)
                 addView(status)
             })
+            more.visibility = View.GONE
+            playButton.backgroundTintList = theatreTint(Color.rgb(151, 79, 37))
             built = true
             refreshButtons()
         }
     }
 
     fun controls(): View = panel
+
+    internal fun compact(enabled: Boolean) {
+        compact = enabled
+        if (enabled && chooser.state != null) closeChooser()
+        more.visibility = if (enabled) View.VISIBLE else View.GONE
+        sources.visibility = if (enabled) View.GONE else View.VISIBLE
+        options.visibility = sources.visibility
+        status.visibility = if (enabled || chooser.state != null) View.GONE else View.VISIBLE
+        if (enabled) panel.scrollTo(0, 0)
+    }
 
     fun openTitle(account: Account, title: Title, resume: Boolean) {
         controls()
@@ -283,6 +314,7 @@ class PlaybackController(private val activity: Activity) {
             }
         } catch (_: Exception) {
             status.text = if (remote || item != null) "Check the Jellyfin session setup." else "Load $clip.mkv with the setup script."
+            showNotice(status.text.toString())
             if (built) playButton.text = "Play"
             return
         }
@@ -382,16 +414,19 @@ class PlaybackController(private val activity: Activity) {
     private fun showTime(positionMs: Long, durationMs: Long, paused: Boolean) {
         lastPositionMs = positionMs
         timeline.update(positionMs, PlaybackUi.duration(durationMs, selection?.title?.durationMs ?: 0, compat))
-        if (!ended) playButton.text = if (paused) "Play" else "Pause"
+        running = !paused && !ended && !failureShown
+        if (!ended && !failureShown) playButton.text = if (paused) "Play" else "Pause"
     }
 
     private fun finished() {
+        running = false
         releaseStream()
         ended = true
         playButton.text = "Replay"
     }
 
     private fun failed(reason: PlaybackFailure, useMpv: Boolean) {
+        running = false
         if (failureShown) return
         failureShown = true
         playButton.text = "Play"
@@ -439,7 +474,7 @@ class PlaybackController(private val activity: Activity) {
     }
 
     private fun refreshButtons() {
-        fun Button.selected(on: Boolean) { backgroundTintList = ColorStateList.valueOf(if (on) ACTIVE else IDLE) }
+        fun Button.selected(on: Boolean) { backgroundTintList = theatreTint(if (on) ACTIVE else IDLE) }
         media3Button.selected(!mpvPreferred)
         mpvButton.selected(mpvPreferred)
         compatButton.visibility = if (selection != null && compatibility != null) View.VISIBLE else View.GONE
@@ -499,7 +534,7 @@ class PlaybackController(private val activity: Activity) {
 
     private fun closeChooser() {
         chooser.hide()
-        status.visibility = View.VISIBLE
+        status.visibility = if (compact) View.GONE else View.VISIBLE
         refreshButtons()
         panel.post { panel.smoothScrollTo(0, 0) }
     }
@@ -528,6 +563,7 @@ class PlaybackController(private val activity: Activity) {
     }
 
     private fun stop() {
+        running = false
         pendingStart = null
         opening = false
         // The old native player must disconnect from the surface before the next one starts.
@@ -566,7 +602,7 @@ class PlaybackController(private val activity: Activity) {
     }
 
     private companion object {
-        val IDLE = Color.rgb(38, 63, 86)
+        val IDLE = Color.rgb(56, 49, 62)
         val ACTIVE = Color.rgb(0, 122, 110)
     }
 }

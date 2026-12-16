@@ -4,6 +4,7 @@ import android.util.Log
 import com.meta.spatial.core.Color4
 import com.meta.spatial.core.Entity
 import com.meta.spatial.core.Pose
+import com.meta.spatial.core.Quaternion
 import com.meta.spatial.core.Vector3
 import com.meta.spatial.toolkit.Box
 import com.meta.spatial.toolkit.Material
@@ -15,11 +16,13 @@ import com.meta.spatial.toolkit.Transform
  * Keeps [CinemaRoom] in the scene. The parts exist only while the cinema is shown, so passthrough
  * and the void never have room geometry in front of them. Call from the main thread.
  *
- * [build] must either return every part or remove what it made and throw.
+ * [build] must either return every part or remove what it made and throw. When only the house lights
+ * change, [paint] recolours the existing parts in place; without it the room is rebuilt.
  */
 internal class CinemaStage<T>(
     private val build: (List<CinemaPart>) -> List<T>,
     private val destroy: (T) -> Unit,
+    private val paint: ((T, Rgb) -> Unit)? = null,
     private val warn: (String, Throwable) -> Unit = { _, _ -> },
 ) {
     private var parts = emptyList<T>()
@@ -31,15 +34,29 @@ internal class CinemaStage<T>(
 
     val shown get() = built != null
 
-    /** Show the room fitted to [layout], rebuilding only when the room changes. False if it cannot be built. */
-    fun show(layout: ScreenLayout): Boolean {
+    /**
+     * Show the room fitted to [layout] with the house lights at [brightness] (0 dark to 100 full),
+     * rebuilding only when the room's shape changes. False if it cannot be built.
+     */
+    fun show(layout: ScreenLayout, brightness: Int = CinemaRoom.DEFAULT_BRIGHTNESS): Boolean {
         if (failed) return false
         return try {
-            val wanted = CinemaRoom.parts(layout)
-            if (wanted != built) {
-                clear()
-                parts = build(wanted)
-                built = wanted
+            val wanted = CinemaRoom.parts(layout, brightness)
+            val current = built
+            val recolour = paint
+            when {
+                wanted == current -> Unit
+                current != null && recolour != null && current.size == wanted.size &&
+                    current.indices.all { current[it].sameShape(wanted[it]) } -> {
+                    // Only the light level moved: recolour in place instead of rebuilding the room.
+                    for (i in wanted.indices) if (wanted[i].color != current[i].color) recolour(parts[i], wanted[i].color)
+                    built = wanted
+                }
+                else -> {
+                    clear()
+                    parts = build(wanted)
+                    built = wanted
+                }
             }
             true
         } catch (e: RuntimeException) {
@@ -81,7 +98,12 @@ internal class CinemaStage<T>(
 
         /** The headset stage: unlit procedural boxes. */
         fun spatial(): CinemaStage<Entity> =
-            CinemaStage(::spawnAll, Entity::destroy) { message, e -> Log.w(TAG, message, e) }
+            CinemaStage(::spawnAll, Entity::destroy, { entity, color -> entity.setComponent(material(color)) }) { message, e ->
+                Log.w(TAG, message, e)
+            }
+
+        // Unlit: light is baked into each colour, so the look does not depend on scene lighting.
+        private fun material(color: Rgb) = Material(baseColor = Color4(color.r, color.g, color.b, 1f), unlit = true)
 
         private fun spawnAll(parts: List<CinemaPart>): List<Entity> {
             val made = ArrayList<Entity>(parts.size)
@@ -104,9 +126,8 @@ internal class CinemaStage<T>(
                     // The room must never take the pointer meant for the panels.
                     Mesh(Box.URI, hittable = MeshCollision.NoCollision),
                     Box(Vector3(-h.x, -h.y, -h.z), Vector3(h.x, h.y, h.z)),
-                    // Unlit: shading is chosen per surface, so the look does not depend on scene lighting.
-                    Material(baseColor = Color4(color.r, color.g, color.b, 1f), unlit = true),
-                    Transform(Pose(Vector3(c.x, c.y, c.z))),
+                    material(color),
+                    Transform(Pose(Vector3(c.x, c.y, c.z), Quaternion(0f, 0f, part.roll))),
                 ),
             )
         }

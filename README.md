@@ -15,10 +15,12 @@ Standalone Quest 3 client for Jellyfin. This test build includes a floating libr
 ## Watching a film
 
 - **Home** shows Continue watching, Next up and Recently added. Browse movies, series, collections or video playlists, or search by title.
-- **Media3** and **mpv** play the original file by default. If playback fails, try the other player. For a library title, **Compatibility** requests HLS with H.264 SDR and stereo AAC up to 1080p. Jellyfin may copy compatible streams. Conversion can be slow, uses the server’s tone mapping, selects default audio and does not request subtitles. Toggle it off to return to the original.
+- The compact bar shrinks to **Show controls** after six seconds of playback. Select **More** for the settings tabs. **Done** returns to the compact bar, and **Back** leaves playback. The playback lab opens with settings visible.
+- Under **More → Playback**, **Media3** and **mpv** play the original file by default. If playback fails, try the other player. For a library title, **Compatibility** requests HLS with H.264 SDR and stereo AAC up to 1080p. Jellyfin may copy compatible streams. Conversion can be slow, uses the server’s tone mapping, selects default audio and does not request subtitles. Toggle it off to return to the original.
 - Drag the timeline to seek. Slower and Faster adjust playback between 0.25× and 3×. Tap the speed to return to 1×.
 - Open **Audio** or **Subtitles** to choose a track by language and format. A check mark shows the current selection. Choose **Off** to hide subtitles. In mpv, adjust subtitle delay in 0.1 or 0.5 second steps and tap the value to reset it. When switching players on the same title, the app tries to match your selection.
-- Choose **Passthrough**, **Void** or **Cinema**. If the cinema room fails to load, the app falls back to Void. Adjust size, distance and tilt, then choose **Save…** and a preset slot. Tap Couch, Desk or Bed to recall a position. **Hide controls** leaves a restore button under the picture. The browser always opens in passthrough.
+- Under **More → Cinema**, choose **Passthrough**, **Void** or **Cinema**. In Cinema, drag **House lights** to set the auditorium brightness. Release to apply and save it. The movie brightness stays unchanged. The browser always uses passthrough. If the cinema fails to load, the app switches to Void.
+- Under **More → Screen**, adjust size, distance and tilt, then choose **Save…** and a preset slot. Tap Couch, Desk or Bed to recall a position.
 
 ## Build and install
 

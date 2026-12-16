@@ -1,7 +1,6 @@
 package dev.jellyfinvr
 
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
@@ -83,6 +82,10 @@ class QuestActivity : AppSystemActivity() {
   private val cinema = CinemaStage.spatial()
   private var sceneReady = false
   private var displayLayout = ScreenLayout()
+  private var deck: PlayerDeck? = null
+  private var lights: HouseLights? = null
+  private var roomNote: TextView? = null
+  private var brightness = 65
   private var controlsCollapsed = false
   private var saveArmed = false
   private var sizeLabel: TextView? = null
@@ -116,6 +119,7 @@ class QuestActivity : AppSystemActivity() {
         elevation = prefs.getFloat("elevation", 0f),
         subtitleOffset = prefs.getFloat("subtitleOffset", ScreenLayout.DEFAULT_SUBTITLE_OFFSET),
     ).clamped()
+    brightness = prefs.getInt("houseLights", 65).coerceIn(0, 100)
     surroundings = Surroundings.restore(
         prefs.getString(Surroundings.PREF, null), prefs.getBoolean(Surroundings.LEGACY_PREF, true))
   }
@@ -201,6 +205,7 @@ class QuestActivity : AppSystemActivity() {
   }
 
   override fun onSpatialShutdown() {
+    deck?.exit()
     ui.removeCallbacks(disarmSave)
     cinema.hide()
     home?.close()
@@ -222,26 +227,14 @@ class QuestActivity : AppSystemActivity() {
 
   private fun controlsView(ctx: Context): View {
     val frame = FrameLayout(ctx)
-    val root =
-        LinearLayout(ctx).apply {
-          orientation = LinearLayout.VERTICAL
-          setBackgroundColor(Color.argb(220, 20, 20, 24))
-          setPadding(24, 24, 24, 24)
-        }
+    val screen = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    val room = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    deck?.exit()
     val controls = playback.controls()
     (controls.parent as? ViewGroup)?.removeView(controls)
-    enlarge(controls)
-    root.addView(
-        controls,
-        LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            0,
-            1f,
-        ),
-    )
 
     fun LinearLayout.line(block: LinearLayout.() -> Unit) {
-      root.addView(
+      addView(
           LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
             block()
@@ -251,13 +244,14 @@ class QuestActivity : AppSystemActivity() {
     }
     fun LinearLayout.tap(title: String, onClick: () -> Unit): Button =
         Button(ctx).apply {
+              theatreButton()
               text = title
               isAllCaps = false
               setTextColor(Color.WHITE)
               setTextSize(TypedValue.COMPLEX_UNIT_SP, TAP_TEXT_SP)
               minHeight = dp(ctx, TAP_HEIGHT_DP)
               minimumHeight = minHeight
-              backgroundTintList = ColorStateList.valueOf(BUTTON_TINT)
+              backgroundTintList = theatreTint(BUTTON_TINT)
               setOnClickListener { onClick() }
             }
             .also { addView(it, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)) }
@@ -273,21 +267,21 @@ class QuestActivity : AppSystemActivity() {
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
       setPadding(8, 0, 8, 8)
     }
-    root.addView(sizeLabel)
-    root.line {
+    screen.addView(sizeLabel)
+    screen.line {
       tap("Smaller") { adjust { it.copy(size = it.size - ScreenLayout.SIZE_STEP) } }
       tap("Larger") { adjust { it.copy(size = it.size + ScreenLayout.SIZE_STEP) } }
       tap("Nearer") { adjust { it.copy(distance = it.distance - ScreenLayout.DISTANCE_STEP) } }
       tap("Farther") { adjust { it.copy(distance = it.distance + ScreenLayout.DISTANCE_STEP) } }
     }
-    root.line {
+    screen.line {
       tap("Tilt down") { adjust { it.copy(elevation = it.elevation - ScreenLayout.ELEVATION_STEP) } }
       tap("Tilt up") { adjust { it.copy(elevation = it.elevation + ScreenLayout.ELEVATION_STEP) } }
       tap("Subs nearer") { moveSubtitles(-DEPTH_STEP) }
       tap("Subs farther") { moveSubtitles(DEPTH_STEP) }
       tap("Reset") { adjust { ScreenLayout(aspect = it.aspect) } }
     }
-    root.line {
+    screen.line {
       slotButtons = PresetSlot.values().associateWith { slot -> tap(slot.label) { usePreset(slot) } }
       saveButton = tap("Save…") { armSave(!saveArmed) }
       resetSlotsButton = tap("Reset slots") {
@@ -301,7 +295,8 @@ class QuestActivity : AppSystemActivity() {
       isAllCaps = false
       setTextColor(Color.WHITE)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, PILL_TEXT_SP)
-      setBackgroundColor(Color.argb(190, 20, 20, 24))
+      theatreButton()
+      backgroundTintList = theatreTint(Color.argb(200, 23, 20, 29))
       setOnClickListener { setCollapsed(false) }
     }
     home?.close()
@@ -310,28 +305,43 @@ class QuestActivity : AppSystemActivity() {
           showPlayer()
           playback.openTitle(account, title, resume)
         },
-        lab = { showPlayer(); playback.lab(false) },
+        lab = { showPlayer(lab = true); playback.lab(false) },
         demo = { showPlayer(); playback.lab(true) },
     )
     home = browser
-    root.line {
+    room.line {
       passthroughButton = tap(Surroundings.PASSTHROUGH.label) { choose(Surroundings.PASSTHROUGH) }
       voidButton = tap(Surroundings.VOID.label) { choose(Surroundings.VOID) }
       cinemaButton = tap(Surroundings.CINEMA.label) { choose(Surroundings.CINEMA) }
-      tap("Hide controls") { setCollapsed(true) }
-      tap("Back") {
-        playback.back()
-        watching = false
-        controlsCollapsed = false
-        armSave(false)
-        applyEnvironment()
-        layoutScene()
-        syncControls()
-        browser.refresh()
+    }
+    lights = HouseLights(ctx, brightness) { level ->
+      if (brightness != level) {
+        brightness = level
+        prefs.edit().putInt("houseLights", level).apply()
+        if (environment.cinema) applyEnvironment()
       }
     }
-    frame.addView(root, FrameLayout.LayoutParams(-1, -1))
-    frame.addView(pill, FrameLayout.LayoutParams(-1, -1))
+    room.addView(lights)
+    roomNote = TextView(ctx).apply {
+      textSize = 21f
+      setTextColor(Color.WHITE)
+    }
+    room.addView(roomNote)
+    val root = PlayerDeck(ctx, playback, screen, room, ::setCollapsed, { armSave(false) }) {
+      deck?.exit()
+      playback.back()
+      watching = false
+      controlsCollapsed = false
+      armSave(false)
+      applyEnvironment()
+      layoutScene()
+      syncControls()
+      browser.refresh()
+    }
+    deck = root
+    if (watching) root.open(false)
+    frame.addView(root, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+    frame.addView(pill, FrameLayout.LayoutParams(dp(ctx, 780f), dp(ctx, 170f), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
     frame.addView(browser.view)
     syncControls = {
       root.visibility = if (watching && !controlsCollapsed) View.VISIBLE else View.GONE
@@ -344,7 +354,8 @@ class QuestActivity : AppSystemActivity() {
     return frame
   }
 
-  private fun showPlayer() {
+  private fun showPlayer(lab: Boolean = false) {
+    deck?.open(lab)
     watching = true
     applyEnvironment()
     syncControls()
@@ -352,29 +363,12 @@ class QuestActivity : AppSystemActivity() {
   }
 
   private fun setCollapsed(collapsed: Boolean) {
+    if (controlsCollapsed == collapsed) return
     controlsCollapsed = collapsed
+    if (!collapsed) deck?.restored()
     armSave(false)
     syncControls()
     layoutScene()
-  }
-
-  /** Android controls are read from a metre away on a scaled panel: bigger text and tap targets. */
-  private fun enlarge(view: View) {
-    when (view) {
-      is Button -> {
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, TAP_TEXT_SP)
-        view.minHeight = dp(view.context, TAP_HEIGHT_DP)
-        view.minimumHeight = view.minHeight
-        view.minWidth = 0
-        view.minimumWidth = 0
-      }
-      is TextView -> {
-        val floor = TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_SP, READABLE_TEXT_SP, view.resources.displayMetrics)
-        if (view.textSize < floor) view.setTextSize(TypedValue.COMPLEX_UNIT_SP, READABLE_TEXT_SP)
-      }
-      is ViewGroup -> for (i in 0 until view.childCount) enlarge(view.getChildAt(i))
-    }
   }
 
   private fun dp(ctx: Context, value: Float) =
@@ -429,7 +423,7 @@ class QuestActivity : AppSystemActivity() {
     ))
     placeSubtitles()
     // The room grows to clear the picture; a failed refit drops to the void.
-    if (cinema.shown && !cinema.show(settings)) applyEnvironment()
+    if (cinema.shown && !cinema.show(settings, brightness)) applyEnvironment()
   }
 
   /** Instant switch: only the passthrough layer and the cinema's own entities change, playback is untouched. */
@@ -447,7 +441,7 @@ class QuestActivity : AppSystemActivity() {
   private fun applyEnvironment() {
     // Browsing always shows the room so the library can be used safely; watching uses the choice.
     var plan = SurroundingsPlan.of(watching, surroundings, cinemaAvailable = !cinema.failed)
-    if (plan.cinema && !cinema.show(displayLayout)) {
+    if (plan.cinema && !cinema.show(displayLayout, brightness)) {
       plan = SurroundingsPlan.of(watching, surroundings, cinemaAvailable = false)
     }
     if (!plan.cinema) cinema.hide()
@@ -485,9 +479,15 @@ class QuestActivity : AppSystemActivity() {
 
   private fun updateLabels(note: String? = null) {
     runOnUiThread {
-      val active = ColorStateList.valueOf(ACTIVE_TINT)
-      val idle = ColorStateList.valueOf(BUTTON_TINT)
+      val active = theatreTint(ACTIVE_TINT)
+      val idle = theatreTint(BUTTON_TINT)
       val current = environment.shown
+      lights?.visibility = if (environment.cinema) View.VISIBLE else View.GONE
+      roomNote?.text = when {
+        watching && surroundings == Surroundings.CINEMA && !environment.cinema -> "Cinema unavailable. Select Cinema to retry."
+        environment.cinema -> "Adjust the auditorium lighting without changing picture brightness."
+        else -> "Choose Cinema to adjust the house lights."
+      }
       passthroughButton?.backgroundTintList = if (current == Surroundings.PASSTHROUGH) active else idle
       voidButton?.backgroundTintList = if (current == Surroundings.VOID) active else idle
       cinemaButton?.backgroundTintList = if (current == Surroundings.CINEMA) active else idle
@@ -511,10 +511,9 @@ class QuestActivity : AppSystemActivity() {
 
     private const val TAP_HEIGHT_DP = 80f
     private const val TAP_TEXT_SP = 22f
-    private const val READABLE_TEXT_SP = 20f
-    private const val PILL_TEXT_SP = 80f
+    private const val PILL_TEXT_SP = 60f
     private const val SAVE_TIMEOUT_MS = 8000L
-    private val BUTTON_TINT = Color.rgb(38, 63, 86)
-    private val ACTIVE_TINT = Color.rgb(24, 120, 112)
+    private val BUTTON_TINT = Color.rgb(56, 49, 62)
+    private val ACTIVE_TINT = Color.rgb(133, 77, 43)
   }
 }

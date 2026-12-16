@@ -1,0 +1,174 @@
+package dev.jellyfinvr
+
+import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.SeekBar
+import android.widget.TextView
+import java.io.File
+import java.time.Duration
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w1200dp-h720dp-mdpi")
+class PlayerDeckTest {
+    private val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+    private val playback = PlaybackController(activity)
+    private val main = shadowOf(Looper.getMainLooper())
+    private val changes = mutableListOf<Boolean>()
+    private var left = false
+    private val screen = TextView(activity).apply { text = "Viewing presets" }
+    private val room = HouseLights(activity, 65) {}
+    private val deck = PlayerDeck(activity, playback, screen, room, { changes.add(it) }, {}) { left = true }
+    private val frame = FrameLayout(activity).apply { addView(deck, FrameLayout.LayoutParams(-1, -2)) }
+
+    init {
+        activity.setContentView(frame)
+        deck.open(false)
+        playback.lab(false)
+        main.idle()
+    }
+
+    private fun views(root: View): List<View> = if (root is ViewGroup)
+        (0 until root.childCount).flatMap { views(root.getChildAt(it)) } else listOf(root)
+
+    private fun visible() = views(frame).filterIsInstance<Button>().filter { it.isShown }
+    private fun tap(label: String) {
+        visible().single { it.text == label }.performClick()
+        main.idle()
+    }
+
+    @Test fun compactKeepsTransportAndPagesReachable() {
+        assertEquals(listOf("Back", "−10 s", "Play", "+10 s", "More", "Hide"), visible().map { it.text })
+        tap("More")
+        tap("Audio")
+        tap("Cinema")
+        assertTrue(room.isShown)
+        tap("Screen")
+        assertTrue(screen.isShown)
+        tap("Done")
+        assertFalse(room.isShown)
+        tap("Hide")
+        assertEquals(listOf(true), changes)
+        tap("Back")
+        assertTrue(left)
+    }
+
+    @Test fun labExposesSourceControlsRightAway() {
+        deck.open(true)
+        assertTrue(visible().any { it.text == "mpv" })
+        assertTrue(visible().any { it.text == "Media3" })
+    }
+
+    @Test fun hideOnlyWhilePlayingAndIdle() {
+        playback.onPlaying(true)
+        main.idleFor(Duration.ofSeconds(5))
+        assertTrue(changes.isEmpty())
+        tap("More")
+        main.idleFor(Duration.ofSeconds(10))
+        assertTrue(changes.isEmpty())
+        tap("Done")
+        main.idleFor(Duration.ofSeconds(6))
+        assertEquals(listOf(true), changes)
+        playback.onPlaying(false)
+        main.idleFor(Duration.ofSeconds(10))
+        assertEquals(listOf(true, false), changes)
+        playback.onPlaying(true)
+        deck.exit()
+        main.idleFor(Duration.ofSeconds(10))
+        assertEquals(listOf(true, false), changes)
+    }
+
+    private fun touch(view: View, action: Int, x: Float) {
+        val event = MotionEvent.obtain(0, 0, action, x, view.height / 2f, 0)
+        try { view.dispatchTouchEvent(event) } finally { event.recycle() }
+    }
+
+    private fun hover(action: Int) {
+        val event = MotionEvent.obtain(0, 0, action, 150f, 120f, 0)
+        event.source = android.view.InputDevice.SOURCE_MOUSE
+        try { deck.dispatchGenericMotionEvent(event) } finally { event.recycle() }
+    }
+
+    @Test fun aimingAtControlsHoldsBarUntilSixSecondsAfterExit() {
+        playback.onPlaying(true)
+        main.idleFor(Duration.ofSeconds(5))
+        hover(MotionEvent.ACTION_HOVER_ENTER)
+        hover(MotionEvent.ACTION_HOVER_MOVE)
+        main.idleFor(Duration.ofSeconds(9))
+        assertTrue(changes.isEmpty())
+        hover(MotionEvent.ACTION_HOVER_EXIT)
+        main.idleFor(Duration.ofSeconds(5))
+        assertTrue(changes.isEmpty())
+        main.idleFor(Duration.ofSeconds(1))
+        assertEquals(listOf(true), changes)
+    }
+
+    @Test fun manualHideWhileAimingCannotLeaveTimerStuckAfterRestore() {
+        playback.onPlaying(true)
+        hover(MotionEvent.ACTION_HOVER_ENTER)
+        tap("Hide")
+        deck.restored()
+        main.idleFor(Duration.ofSeconds(6))
+        assertEquals(listOf(true, true), changes)
+    }
+
+    @Test fun longScrubDefersHidingUntilRelease() {
+        playback.onPlaying(true)
+        touch(deck, MotionEvent.ACTION_DOWN, 150f)
+        main.idleFor(Duration.ofSeconds(9))
+        assertTrue(changes.isEmpty())
+        touch(deck, MotionEvent.ACTION_CANCEL, 150f)
+        main.idleFor(Duration.ofSeconds(6))
+        assertEquals(listOf(true), changes)
+    }
+
+    @Test fun brightnessIsCommittedOnlyOnRelease() {
+        val levels = mutableListOf<Int>()
+        val bar = views(HouseLights(activity, 65) { levels.add(it) }).filterIsInstance<SeekBar>().single()
+        bar.layout(0, 0, 600, 80)
+        touch(bar, MotionEvent.ACTION_DOWN, 100f)
+        touch(bar, MotionEvent.ACTION_MOVE, 300f)
+        assertTrue(levels.isEmpty())
+        touch(bar, MotionEvent.ACTION_UP, 300f)
+        assertEquals(listOf(50), levels)
+    }
+
+    @Test fun houseLightsClampAndShowSavedLevel() {
+        assertEquals(65, views(room).filterIsInstance<SeekBar>().single().progress)
+        assertEquals(100, views(HouseLights(activity, 500) {}).filterIsInstance<SeekBar>().single().progress)
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun compactFitsTopThirdOfPanel() {
+        fun snapshot(name: String) {
+            frame.measure(View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY))
+            frame.layout(0, 0, 1200, 720)
+            val image = Bitmap.createBitmap(1200, deck.height, Bitmap.Config.ARGB_8888)
+            frame.draw(Canvas(image))
+            val file = File("build/reports/panels/$name.png")
+            file.parentFile!!.mkdirs()
+            file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            image.recycle()
+        }
+        snapshot("compact")
+        assertTrue(deck.height in 150..240)
+        assertTrue(visible().all { it.height >= 76 })
+        tap("More")
+        snapshot("settings")
+    }
+}

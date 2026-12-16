@@ -21,6 +21,9 @@ internal class Timeline(context: Context, private val seek: (Long) -> Unit) : Li
         addView(slider, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         addView(length)
         slider.max = 10_000
+        val brass = android.content.res.ColorStateList.valueOf(Color.rgb(239, 188, 117))
+        slider.thumbTintList = brass
+        slider.progressTintList = brass
         slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
                 if (fromUser && duration > 0) {
@@ -38,7 +41,7 @@ internal class Timeline(context: Context, private val seek: (Long) -> Unit) : Li
     }
 
     private fun clock() = TextView(context).apply {
-        textSize = 18f
+        textSize = 20f
         setTextColor(Color.WHITE)
         typeface = android.graphics.Typeface.MONOSPACE
     }

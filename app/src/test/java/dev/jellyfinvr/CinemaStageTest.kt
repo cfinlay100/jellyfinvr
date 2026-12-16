@@ -21,6 +21,15 @@ class CinemaStageTest {
         fun destroy(id: Int) {
             live.remove(id)
         }
+
+        val painted = mutableMapOf<Int, Rgb>()
+        var paintFails = false
+
+        fun paint(id: Int, color: Rgb) {
+            if (paintFails) throw IllegalStateException("material rejected")
+            check(id in live)
+            painted[id] = color
+        }
     }
 
     private val scene = FakeScene()
@@ -73,5 +82,48 @@ class CinemaStageTest {
         stage.hide()
         stage.hide()
         assertTrue(scene.live.isEmpty())
+    }
+
+    private val painting = CinemaStage(scene::build, scene::destroy, scene::paint) { message, _ -> warnings += message }
+
+    @Test fun houseLightsRepaintInPlaceWithoutRebuilding() {
+        assertTrue(painting.show(ScreenLayout(), brightness = 65))
+        val before = scene.live.toSet()
+        assertTrue(painting.show(ScreenLayout(), brightness = 20))
+        assertEquals(1, scene.builds)
+        assertEquals(before, scene.live)
+        // Only parts whose colour moved are touched; the safety lights keep theirs.
+        val dim = CinemaRoom.parts(ScreenLayout(), 20)
+        val bright = CinemaRoom.parts(ScreenLayout(), 65)
+        assertEquals(dim.indices.count { dim[it].color != bright[it].color }, scene.painted.size)
+        val ids = before.sorted()
+        for ((id, color) in scene.painted) assertEquals(dim[ids.indexOf(id)].color, color)
+        // Same level again is a no-op.
+        assertTrue(painting.show(ScreenLayout(size = 0.9f), brightness = 20))
+        assertEquals(dim.indices.count { dim[it].color != bright[it].color }, scene.painted.size)
+    }
+
+    @Test fun withoutPaintTheRoomIsRebuiltForNewLights() {
+        stage.show(ScreenLayout(), brightness = 65)
+        stage.show(ScreenLayout(), brightness = 0)
+        assertEquals(2, scene.builds)
+        assertEquals(CinemaRoom.parts(ScreenLayout()).size, scene.live.size)
+    }
+
+    @Test fun layoutAndLightsChangingTogetherRebuildOnce() {
+        painting.show(ScreenLayout())
+        painting.show(PresetSlot.BED.default.applyTo(ScreenLayout()), brightness = 10)
+        assertEquals(2, scene.builds)
+        assertTrue(scene.painted.isEmpty())
+        assertEquals(CinemaRoom.parts(PresetSlot.BED.default.applyTo(ScreenLayout())).size, scene.live.size)
+    }
+
+    @Test fun aFailedRepaintFallsBackToTheVoid() {
+        painting.show(ScreenLayout())
+        scene.paintFails = true
+        assertFalse(painting.show(ScreenLayout(), brightness = 0))
+        assertTrue(painting.failed)
+        assertTrue(scene.live.isEmpty())
+        assertEquals(1, warnings.size)
     }
 }
