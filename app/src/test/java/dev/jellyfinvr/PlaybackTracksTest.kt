@@ -54,7 +54,7 @@ class PlaybackTracksTest {
     }
 
     private val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-    private val controller = PlaybackController(activity)
+    private val controller = PlaybackController(activity).apply { decide = null }
     private val engines = mutableListOf<FakeEngine>()
     private val texture = SurfaceTexture(0)
     private lateinit var panel: View
@@ -244,7 +244,7 @@ class PlaybackTracksTest {
 
         // So does the next session.
         val fresh = mutableListOf<FakeEngine>()
-        val next = PlaybackController(activity)
+        val next = PlaybackController(activity).apply { decide = null }
         next.createEngine = { useMpv, _, _, _ -> FakeEngine(useMpv).also { fresh += it } }
         next.controls()
         next.surface(Surface(texture))
@@ -287,7 +287,7 @@ class PlaybackTracksTest {
         assertEquals(listOf(-30, 5), engines.single().skips)
 
         // A new session starts with the same arrows.
-        val next = PlaybackController(activity)
+        val next = PlaybackController(activity).apply { decide = null }
         val labels = (next.controls() as ViewGroup).let { views(it) }.filterIsInstance<Button>()
             .mapNotNull { it.contentDescription?.toString() }
         assertTrue("−30 s" in labels && "+5 s" in labels)

@@ -27,7 +27,7 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34], qualifiers = "w1200dp-h720dp-mdpi")
 class PlayerDeckTest {
     private val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-    private val playback = PlaybackController(activity)
+    private val playback = PlaybackController(activity).apply { decide = null }
     private val main = shadowOf(Looper.getMainLooper())
     private val changes = mutableListOf<Boolean>()
     private var left = false

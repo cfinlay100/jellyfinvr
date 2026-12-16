@@ -17,6 +17,8 @@ class MpvEngine(
     activity: Activity,
     private val status: (String) -> Unit,
     private val released: () -> Unit,
+    /** Library originals must decode in hardware; a CPU fallback fails so the server converts. */
+    private val hardwareOnly: Boolean = false,
 ) : Engine {
     @Volatile override var onAspect: (Float) -> Unit = {}
     @Volatile override var onTime: (Long, Long, Boolean) -> Unit = { _, _, _ -> }
@@ -42,6 +44,8 @@ class MpvEngine(
     private var loaded = false
     private var seeking = false
     private var lastAspect: Float? = null
+    /** Worker thread: the software fallback was already reported for this load. */
+    private var softwareRejected = false
     /** Worker thread: the list last sent to [onTracks] for this load, to skip repeats. */
     private var lastTracks: TrackList? = null
     @Volatile private var loadGeneration = 0L
@@ -168,6 +172,7 @@ class MpvEngine(
         seeking = false
         lastAspect = null
         lastTracks = null
+        softwareRejected = false
         loadGeneration++
         require(surface.isValid) { "Playback surface is no longer valid" }
         val source = localSource(uri)
@@ -377,7 +382,15 @@ class MpvEngine(
             active.video(count("frame-drop-count"), count("decoder-frame-drop-count"), null)
             active.audio(number("audio-params/channel-count")?.toInt(),
                 number("audio-out-params/channel-count")?.toInt(), number("audio-out-params/samplerate")?.toInt())
-            active.hardware(when (runCatching { mpv.getPropertyString("hwdec-current") }.getOrNull()) {
+            val hwdec = runCatching { mpv.getPropertyString("hwdec-current") }.getOrNull()
+            // Video frames exist (so the decoder is settled) but no hardware decoder took them.
+            if (hardwareOnly && hwdec == "no" && !softwareRejected && number("video-params/w") != null) {
+                softwareRejected = true
+                lastError = "No hardware decoder for this video"
+                runCatching { mpv.setPropertyBoolean("pause", true) }
+                notify { onFailed(PlaybackFailure.DECODER) }
+            }
+            active.hardware(when (hwdec) {
                 null -> null
                 "no" -> PlaybackMetrics.Hardware.SOFTWARE
                 "mediacodec" -> PlaybackMetrics.Hardware.MEDIACODEC
@@ -419,8 +432,10 @@ class MpvEngine(
         option("gpu-api", "opengl")
         option("gpu-context", "android")
         // Prefer MediaCodec with GPU composition, which retains native subtitles
-        // and tone mapping. Software decoding remains mpv's fallback.
+        // and tone mapping. Software decoding remains mpv's fallback unless hardwareOnly is set.
         option("hwdec", "mediacodec,mediacodec-copy")
+        // Don't drop to the CPU when the hardware decoder stops mid-file; it fails instead.
+        if (hardwareOnly) option("hwdec-software-fallback", "no")
         option("ao", "audiotrack,opensles")
         option("audio-channels", "stereo")
         // Player-local software volume, capped at the source level (mpv allows 130 by default).

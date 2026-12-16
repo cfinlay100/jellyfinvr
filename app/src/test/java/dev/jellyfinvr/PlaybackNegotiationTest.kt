@@ -72,4 +72,65 @@ class PlaybackNegotiationTest {
             assertThrows(bad, IOException::class.java) { PlaybackNegotiation.rewrite("#EXTM3U\n$bad\n", source, base, item) { "x" } }
         }
     }
+
+    private val quest = HardwareDecoders.of(listOf(
+        HardwareDecoders.Decoder("video/avc", 4096, 4096, listOf(8)),
+        HardwareDecoders.Decoder("video/hevc", 8192, 4320, listOf(1, 2)),
+        HardwareDecoders.Decoder("video/hevc", 4096, 2304, listOf(1)),
+        HardwareDecoders.Decoder("video/x-vnd.on2.vp9", 4096, 2304, listOf(1)),
+        HardwareDecoders.Decoder("audio/mp4a-latm", 0, 0, emptyList()),
+    ))
+
+    @Test fun hardwareDecodersMergeByCodec() {
+        assertEquals(listOf(
+            HardwareDecoders.Codec("h264", 4096, 4096, tenBit = false),
+            HardwareDecoders.Codec("hevc", 8192, 4320, tenBit = true),
+            HardwareDecoders.Codec("vp9", 4096, 2304, tenBit = false),
+        ), quest.codecs)
+    }
+
+    @Test fun directRequestOnlyAllowsHardwareSdrVideo() {
+        val body = PlaybackNegotiation.directRequest("user", quest)
+        assertTrue(body.getBoolean("EnableDirectPlay"))
+        assertFalse(body.getBoolean("EnableTranscoding"))
+        assertEquals(-1, body.getInt("SubtitleStreamIndex"))
+        val profile = body.getJSONObject("DeviceProfile")
+        val direct = profile.getJSONArray("DirectPlayProfiles").getJSONObject(0)
+        assertEquals("h264,hevc,vp9", direct.getString("VideoCodec"))
+        assertEquals("", direct.getString("Container"))
+        assertEquals("", direct.getString("AudioCodec"))
+        val codecs = profile.getJSONArray("CodecProfiles")
+        assertEquals(3, codecs.length())
+        val hevc = codecs.getJSONObject(1).getJSONArray("Conditions").toString()
+        for (expected in listOf("\"8192\"", "\"4320\"", "\"10\"", "\"SDR\"")) assertTrue(expected, hevc.contains(expected))
+        val h264 = codecs.getJSONObject(0).getJSONArray("Conditions")
+        val depth = (0 until h264.length()).map(h264::getJSONObject).single { it.getString("Property") == "VideoBitDepth" }
+        assertEquals("8", depth.getString("Value"))
+        assertFalse(depth.getBoolean("IsRequired"))
+        val range = (0 until h264.length()).map(h264::getJSONObject).single { it.getString("Property") == "VideoRangeType" }
+        assertTrue(range.getBoolean("IsRequired"))
+        // No hardware video decoders at all means nothing plays as it is.
+        val none = PlaybackNegotiation.directRequest("user", HardwareDecoders(emptyList()))
+        assertEquals(0, none.getJSONObject("DeviceProfile").getJSONArray("DirectPlayProfiles").length())
+    }
+
+    @Test fun decisionReadsDirectPlayAndDescribesTheVideo() {
+        fun answer(direct: Boolean?, error: String? = null, stream: JSONObject? = null): JSONObject {
+            val source = JSONObject()
+            direct?.let { source.put("SupportsDirectPlay", it) }
+            stream?.let { source.put("MediaStreams", JSONArray().put(JSONObject().put("Type", "Audio").put("Codec", "ac3")).put(it)) }
+            return JSONObject().put("MediaSources", JSONArray().put(source)).apply { error?.let { put("ErrorCode", it) } }
+        }
+        val hdr = JSONObject().put("Type", "Video").put("Codec", "hevc").put("BitDepth", 10).put("VideoRangeType", "HDR10")
+        assertEquals(PlaybackNegotiation.Decision.Original, PlaybackNegotiation.decision(answer(true)))
+        assertEquals(PlaybackNegotiation.Decision.Convert("HEVC 10-bit HDR10"),
+            PlaybackNegotiation.decision(answer(false, "NoCompatibleStream", hdr)))
+        assertEquals(PlaybackNegotiation.Decision.Convert(null), PlaybackNegotiation.decision(answer(false)))
+        assertEquals(PlaybackNegotiation.Decision.Convert("HEVC 10-bit Dolby Vision"), PlaybackNegotiation.decision(
+            answer(false, stream = JSONObject(hdr.toString()).put("VideoRangeType", "DOVIWithHDR10"))))
+        assertEquals(PlaybackNegotiation.Decision.Convert("H.264"), PlaybackNegotiation.decision(
+            answer(false, stream = JSONObject().put("Type", "Video").put("Codec", "h264").put("VideoRangeType", "SDR"))))
+        assertEquals(PlaybackNegotiation.Decision.Unknown, PlaybackNegotiation.decision(answer(null)))
+        assertEquals(PlaybackNegotiation.Decision.Unknown, PlaybackNegotiation.decision(JSONObject().put("ErrorCode", "NotAllowed")))
+    }
 }

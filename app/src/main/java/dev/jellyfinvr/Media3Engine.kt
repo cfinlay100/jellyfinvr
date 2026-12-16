@@ -22,11 +22,21 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-private class SdrRenderers(context: Context) : DefaultRenderersFactory(context) {
+private class SdrRenderers(context: Context, hardwareOnly: Boolean) : DefaultRenderersFactory(context) {
+    init {
+        // For library originals, a video the hardware can't take fails instead of decoding on
+        // the CPU, so the server converts it rather than the battery paying for it.
+        if (hardwareOnly) setMediaCodecSelector { mime, secure, tunneling ->
+            MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
+                .filter { !MimeTypes.isVideo(mime) || it.hardwareAccelerated }
+        }
+    }
+
     override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory {
         val factory = super.getCodecAdapterFactory()
         return MediaCodecAdapter.Factory { config ->
@@ -45,7 +55,8 @@ private class SdrRenderers(context: Context) : DefaultRenderersFactory(context) 
 class Media3Engine(
     context: Context,
     private val status: (String) -> Unit,
-    private val subtitles: (List<Cue>) -> Unit
+    private val subtitles: (List<Cue>) -> Unit,
+    hardwareOnly: Boolean = false,
 ) : Engine, Player.Listener, AnalyticsListener {
     @Volatile override var onAspect: (Float) -> Unit = {}
     override var onTime: (Long, Long, Boolean) -> Unit = { _, _, _ -> }
@@ -55,7 +66,7 @@ class Media3Engine(
     /** Media3 hands cues over as they become current, so there is no lookahead to shift them earlier. */
     override val canDelaySubtitles = false
     private val appContext = context.applicationContext
-    private val player = ExoPlayer.Builder(context, SdrRenderers(context)).build()
+    private val player = ExoPlayer.Builder(context, SdrRenderers(context, hardwareOnly)).build()
     private val handler = Handler(Looper.getMainLooper())
     private var decoder = "Starting"
     private var stalls = 0

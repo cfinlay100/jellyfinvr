@@ -39,8 +39,24 @@ class PlaybackController(private val activity: Activity) {
     /** Builds the player for each start; tests substitute a scripted engine. */
     internal var createEngine: (useMpv: Boolean, status: (String) -> Unit, captions: (List<Cue>) -> Unit,
                                 released: () -> Unit) -> Engine = { useMpv, status, captions, released ->
-        if (useMpv) MpvEngine(activity, status, released) else Media3Engine(activity, status, captions)
+        if (useMpv) MpvEngine(activity, status, released, hardwareOnly)
+        else Media3Engine(activity, status, captions, hardwareOnly)
     }
+
+    /**
+     * Asks the server whether the headset can decode a library title's original in hardware.
+     * Called off the main thread, once per title; anything but a clear answer plays the original.
+     */
+    internal var decide: ((Account, String) -> PlaybackNegotiation.Decision)? = { account, itemId ->
+        PlaybackNegotiation.decision(JellyfinClient(account.server, account.deviceId)
+            .playbackInfo(account, itemId, PlaybackNegotiation.directRequest(account.userId, HardwareDecoders.device)))
+    }
+
+    /** Set for each launch: a library original that must not fall back to CPU decoding. */
+    private var hardwareOnly = false
+    internal fun strictHardware() = hardwareOnly
+    /** The title the server's original-or-convert decision was made for. */
+    private var decidedFor: String? = null
 
     /**
      * Intro and credits markers and the following episode for a library title. Called off the
@@ -376,6 +392,7 @@ class PlaybackController(private val activity: Activity) {
         selection = Selection(account, title, if (resume) title.resumeMs else 0)
         compat = false
         fellBackFor = null
+        decidedFor = null
         inputs.visibility = View.GONE
         heading.text = title.name
         loadExtras(account, title)
@@ -492,6 +509,7 @@ class PlaybackController(private val activity: Activity) {
         extrasFor = null
         titleExtras = Extras(emptyList(), null)
         compat = false
+        decidedFor = null
         showNotice(null)
         if (built) closeChooser()
         if (built) refreshButtons()
@@ -534,6 +552,11 @@ class PlaybackController(private val activity: Activity) {
             openCompatibility(item, useMpv, target, current)
             return
         }
+        val check = decide
+        if (item != null && check != null && compatibility != null && decidedFor != item.title.id) {
+            decideThenStart(check, item, useMpv, current)
+            return
+        }
         val source = try {
             if (item != null) {
                 val a = item.account
@@ -564,6 +587,42 @@ class PlaybackController(private val activity: Activity) {
             return
         }
         launch(useMpv, source, target, item, current)
+    }
+
+    /**
+     * Lets the server choose between the original and a conversion before the first start of a
+     * title. A conversion is announced like a fallback, and turning Compatibility off afterwards
+     * plays the original with any decoder.
+     */
+    private fun decideThenStart(check: (Account, String) -> PlaybackNegotiation.Decision, item: Selection,
+                                useMpv: Boolean, current: Int) {
+        opening = true
+        status.text = "Checking how to play this…"
+        thread(name = "playback-decision", isDaemon = true) {
+            val decision = try {
+                check(item.account, item.title.id)
+            } catch (_: Exception) {
+                PlaybackNegotiation.Decision.Unknown
+            }
+            activity.runOnUiThread {
+                if (closed || current != generation || selection?.title?.id != item.title.id) return@runOnUiThread
+                opening = false
+                decidedFor = item.title.id
+                if (decision is PlaybackNegotiation.Decision.Convert) {
+                    fellBackFor = item.title.id
+                    compat = true
+                    fallbackNotice = PlaybackUi.convertMessage(decision.video)
+                }
+                if (autoplayHeld) {
+                    // Focus went elsewhere (the system menu) while asking: wait for Play.
+                    stop()
+                    refreshButtons()
+                    showNotice(fallbackNotice.takeIf { compat })
+                } else {
+                    start(useMpv)
+                }
+            }
+        }
     }
 
     /** The factory may talk to the server, so it runs off the main thread; stale results are closed. */
@@ -616,6 +675,7 @@ class PlaybackController(private val activity: Activity) {
         val name = engineName(useMpv)
         val update: (String) -> Unit = { if (current == generation) status.text = "$name · $it" }
         val captions: (List<Cue>) -> Unit = { if (current == generation) onSubtitle(it) }
+        hardwareOnly = item != null && !compat && compatibility != null && fellBackFor != item.title.id
         val player = createEngine(useMpv, update, captions, ::released)
         engine = player
         onAspect(ScreenLayout.BASE_ASPECT)
@@ -1105,6 +1165,10 @@ internal object PlaybackUi {
      */
     fun fallsBack(reason: PlaybackFailure, compatibility: Boolean, available: Boolean, alreadyFellBack: Boolean): Boolean =
         reason != PlaybackFailure.SOURCE && !compatibility && available && !alreadyFellBack
+
+    fun convertMessage(video: String?): String =
+        "The headset can't decode ${video?.let { "this $it video" } ?: "this video"} in hardware, so the server is " +
+            "converting it. Turn Compatibility off to try the original."
 
     fun fallbackMessage(reason: PlaybackFailure, mpv: Boolean): String {
         val player = if (mpv) "mpv" else "Media3"

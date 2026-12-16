@@ -57,6 +57,12 @@ class FixtureTest {
                     }
                 }
             }
+            // The server decides from the headset's hardware decoders whether the original plays as it is.
+            fun decide(vararg decoders: HardwareDecoders.Decoder) = PlaybackNegotiation.decision(
+                api.playbackInfo(a, movie.id, PlaybackNegotiation.directRequest(a.userId, HardwareDecoders.of(decoders.toList()))))
+            assertEquals(PlaybackNegotiation.Decision.Original, decide(HardwareDecoders.Decoder("video/avc", 1920, 1080, listOf(8))))
+            assertEquals(PlaybackNegotiation.Decision.Convert("H.264"), decide(HardwareDecoders.Decoder("video/hevc", 1920, 1080, listOf(1))))
+            assertEquals(PlaybackNegotiation.Decision.Convert("H.264"), decide(HardwareDecoders.Decoder("video/avc", 64, 64, listOf(8))))
             CompatibilityStream(a, movie.id).use { source ->
                 assertTrue(source.url.endsWith(".m3u8"))
                 fun entry(text: String) = text.lines().first { it.isNotBlank() && !it.startsWith("#") }

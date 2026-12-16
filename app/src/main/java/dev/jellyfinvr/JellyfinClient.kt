@@ -326,6 +326,14 @@ class JellyfinClient(server: String, val deviceId: String) {
         return items.optJSONObject(0)
     }
 
+    /** Asks the server how item [id] should be played for the device described by [body]. */
+    fun playbackInfo(account: Account, id: String, body: JSONObject): JSONObject {
+        val url = url("Items", itemId(id), "PlaybackInfo").newBuilder()
+            .addQueryParameter("UserId", account.userId)
+            .build()
+        return parse(call(post(url, json(body)), account), JSONObject::class.java)
+    }
+
     /** The chapters of item [id] in time order, or an empty list when it has none. */
     fun chapters(account: Account, id: String): List<Chapter> {
         val chapters = single(account, id, "Chapters")?.optJSONArray("Chapters") ?: return emptyList()
