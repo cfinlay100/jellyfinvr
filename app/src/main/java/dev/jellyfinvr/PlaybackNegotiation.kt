@@ -8,11 +8,10 @@ import java.io.IOException
 
 /**
  * Pure helpers for the compatibility (server transcode) route: the PlaybackInfo request that asks
- * Jellyfin for H.264 SDR + AAC HLS at up to 1080p and ~10 Mbps, the parsing of its answer, and the
+ * Jellyfin for H.264 SDR + AAC HLS within a [CompatQuality] ceiling, the parsing of its answer, and the
  * playlist checks that keep every relayed request inside `/Videos/{item}/` on the same server.
  */
 internal object PlaybackNegotiation {
-    const val MAX_BITRATE = 10_000_000
     private val ENTRY = Regex("[A-Za-z0-9._-]{1,128}\\.(m3u8|ts|mp4|m4s|aac|vtt)")
     private val URI_ATTRIBUTE = Regex("URI=\"([^\"]*)\"")
     private val KEYS = setOf("api_key", "apikey")
@@ -20,17 +19,18 @@ internal object PlaybackNegotiation {
     class Session(val master: HttpUrl, val playSessionId: String?)
 
     /** Body for `POST /Items/{id}/PlaybackInfo`. Direct play and remux are off: always HLS. */
-    fun request(userId: String): JSONObject {
+    fun request(userId: String, quality: CompatQuality = CompatQuality.DEFAULT): JSONObject {
+        val bitrate = quality.bitrate
         fun condition(kind: String, property: String, value: String) = JSONObject()
             .put("Condition", kind).put("Property", property).put("Value", value).put("IsRequired", true)
         val video = JSONObject().put("Type", "Video").put("Codec", "h264").put("Conditions", JSONArray()
-            .put(condition("LessThanEqual", "Width", "1920"))
-            .put(condition("LessThanEqual", "Height", "1080"))
+            .put(condition("LessThanEqual", "Width", quality.width.toString()))
+            .put(condition("LessThanEqual", "Height", quality.height.toString()))
             .put(condition("LessThanEqual", "VideoBitDepth", "8"))
             .put(condition("EqualsAny", "VideoRangeType", "SDR"))
             .put(condition("EqualsAny", "VideoProfile", "high|main|baseline|constrained baseline"))
             .put(condition("LessThanEqual", "VideoLevel", "51"))
-            .put(condition("LessThanEqual", "VideoBitrate", MAX_BITRATE.toString())))
+            .put(condition("LessThanEqual", "VideoBitrate", bitrate.toString())))
         val audio = JSONObject().put("Type", "VideoAudio").put("Codec", "aac").put("Conditions", JSONArray()
             .put(condition("LessThanEqual", "AudioChannels", "2")))
         val hls = JSONObject().put("Container", "ts").put("Type", "Video").put("Protocol", "hls")
@@ -38,8 +38,8 @@ internal object PlaybackNegotiation {
             .put("MaxAudioChannels", "2").put("MinSegments", 1).put("BreakOnNonKeyFrames", false)
         val profile = JSONObject()
             .put("Name", "JellyfinVR compatibility")
-            .put("MaxStreamingBitrate", MAX_BITRATE)
-            .put("MaxStaticBitrate", MAX_BITRATE)
+            .put("MaxStreamingBitrate", bitrate)
+            .put("MaxStaticBitrate", bitrate)
             .put("DirectPlayProfiles", JSONArray())
             .put("TranscodingProfiles", JSONArray().put(hls))
             .put("ContainerProfiles", JSONArray())
@@ -48,7 +48,7 @@ internal object PlaybackNegotiation {
             .put("SubtitleProfiles", JSONArray())
         return JSONObject()
             .put("UserId", userId)
-            .put("MaxStreamingBitrate", MAX_BITRATE)
+            .put("MaxStreamingBitrate", bitrate)
             .put("StartTimeTicks", 0)
             .put("EnableDirectPlay", false)
             .put("EnableDirectStream", false)

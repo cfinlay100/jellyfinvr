@@ -25,6 +25,25 @@ class PlaybackNegotiationTest {
         for (expected in listOf("\"1920\"", "\"1080\"", "\"SDR\"", "\"8\"")) assertTrue(expected, text.contains(expected))
     }
 
+    @Test fun qualityCeilingLimitsSizeAndBitrate() {
+        val body = PlaybackNegotiation.request("user", CompatQuality.MEDIUM)
+        assertEquals(4_000_000, body.getInt("MaxStreamingBitrate"))
+        val profile = body.getJSONObject("DeviceProfile")
+        assertEquals(4_000_000, profile.getInt("MaxStreamingBitrate"))
+        val text = profile.getJSONArray("CodecProfiles").toString()
+        for (expected in listOf("\"1280\"", "\"720\"", "\"4000000\"")) assertTrue(expected, text.contains(expected))
+        assertFalse(text.contains("\"1920\""))
+    }
+
+    @Test fun qualityChoicesCycleAndRestore() {
+        assertEquals(CompatQuality.STANDARD, CompatQuality.DEFAULT)
+        assertEquals(CompatQuality.MEDIUM, CompatQuality.STANDARD.next())
+        assertEquals(CompatQuality.HIGH, CompatQuality.LOW.next())
+        assertEquals(CompatQuality.LOW, CompatQuality.restore("LOW"))
+        assertEquals(CompatQuality.DEFAULT, CompatQuality.restore("ULTRA"))
+        assertEquals(CompatQuality.DEFAULT, CompatQuality.restore(null))
+    }
+
     @Test fun sessionDropsKeyAndKeepsBasePath() {
         val answer = JSONObject().put("PlaySessionId", "abc").put("MediaSources", JSONArray().put(
             JSONObject().put("TranscodingUrl", "/videos/$item/master.m3u8?DeviceId=d&api_key=TOKEN&ApiKey=TOKEN")))

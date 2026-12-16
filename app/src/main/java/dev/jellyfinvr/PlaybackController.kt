@@ -26,10 +26,11 @@ class PlaybackController(private val activity: Activity) {
     /**
      * Opens a server-converted HLS stream for a library item. Returns the stream to close when
      * playback stops, and its credential-free loopback `.m3u8` URL. Called off the main thread.
-     * While it is null the Compatibility button stays hidden; it is never used automatically.
+     * The stream stays within the given quality ceiling. While it is null the Compatibility
+     * controls stay hidden.
      */
-    var compatibility: ((Account, String) -> Pair<Closeable, String>)? =
-        { account, itemId -> CompatibilityStream(account, itemId).let { it to it.url } }
+    var compatibility: ((Account, String, CompatQuality) -> Pair<Closeable, String>)? =
+        { account, itemId, quality -> CompatibilityStream(account, itemId, quality).let { it to it.url } }
         set(value) {
             field = value
             activity.runOnUiThread { if (built) refreshButtons() }
@@ -156,6 +157,8 @@ class PlaybackController(private val activity: Activity) {
     private var trackSource: String? = null
     private val chooser = TrackChooser(activity, ::pickTrack, ::shiftSubtitles, ::closeChooser)
     private val skips = SkipStore(activity)
+    private val qualities = CompatQualityStore(activity)
+    private lateinit var qualityButton: Button
     private lateinit var rewindButton: Button
     private lateinit var forwardButton: Button
     private lateinit var skipRow: LinearLayout
@@ -332,6 +335,7 @@ class PlaybackController(private val activity: Activity) {
                         skips.forward = SkipIntervals.next(skips.forward)
                         showSkips()
                     }
+                    qualityButton = button("", 1.6f) { changeQuality() }
                 }
                 skipRow.setPadding(0, dp(6), 0, 0)
                 showSkips()
@@ -575,8 +579,9 @@ class PlaybackController(private val activity: Activity) {
         opening = true
         status.text = "Asking the server for a compatibility stream…"
         thread(name = "compatibility-open", isDaemon = true) {
+            val quality = qualities.quality
             val opened = try {
-                factory(item.account, item.title.id)
+                factory(item.account, item.title.id, quality)
             } catch (_: Exception) {
                 null
             }
@@ -758,6 +763,13 @@ class PlaybackController(private val activity: Activity) {
         skipForwardButton.text = "Skip forward $forward s"
     }
 
+    /** Steps the Compatibility ceiling down; a converted stream that's still going restarts in place. */
+    private fun changeQuality() {
+        qualities.quality = qualities.quality.next()
+        refreshButtons()
+        if (selection != null && compat && !ended && (engine != null || opening)) start(mpvPreferred)
+    }
+
     private fun changeSpeed(value: Float) {
         speed = value.coerceIn(Engine.MIN_SPEED, Engine.MAX_SPEED)
         speedButton.text = PlaybackUi.speedLabel(speed)
@@ -776,6 +788,8 @@ class PlaybackController(private val activity: Activity) {
         chaptersButton.selected(chaptersOpen)
         compatButton.selected(compat)
         compatButton.text = if (compat) "Compatibility ✓" else "Compatibility"
+        qualityButton.visibility = compatButton.visibility
+        qualityButton.text = "Converted: ${qualities.quality.label}"
         speedButton.text = PlaybackUi.speedLabel(speed)
         val open = chooser.state?.kind
         audioButton.selected(open == TrackKind.AUDIO)

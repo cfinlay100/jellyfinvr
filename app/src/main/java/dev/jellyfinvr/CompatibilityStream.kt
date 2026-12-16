@@ -33,7 +33,11 @@ import java.util.concurrent.atomic.AtomicInteger
  * under `/Videos/{item}/` can be fetched. [close] stops the relay and asks the server to stop the
  * transcode.
  */
-class CompatibilityStream(account: Account, itemId: String) : Closeable {
+class CompatibilityStream(
+    account: Account,
+    itemId: String,
+    private val quality: CompatQuality = CompatQuality.DEFAULT,
+) : Closeable {
     private val base: HttpUrl
     private val item: String
     private val auth: String
@@ -129,7 +133,7 @@ class CompatibilityStream(account: Account, itemId: String) : Closeable {
         val request = Request.Builder()
             .url(base.newBuilder().addPathSegments("Items/$item/PlaybackInfo").addQueryParameter("UserId", userId).build())
             .header("Authorization", auth)
-            .post(PlaybackNegotiation.request(userId).toString().toRequestBody(JSON))
+            .post(PlaybackNegotiation.request(userId, quality).toString().toRequestBody(JSON))
             .build()
         val answer = client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("PlaybackInfo failed")

@@ -93,7 +93,7 @@ class CompatibilityStreamTest {
         assertEquals("POST", info.method)
         val body = JSONObject(info.body.readUtf8())
         assertFalse(body.getBoolean("EnableDirectPlay"))
-        assertEquals(PlaybackNegotiation.MAX_BITRATE, body.getJSONObject("DeviceProfile").getInt("MaxStreamingBitrate"))
+        assertEquals(CompatQuality.DEFAULT.bitrate, body.getJSONObject("DeviceProfile").getInt("MaxStreamingBitrate"))
         for (request in requests) {
             assertTrue(request.getHeader("Authorization")!!.contains("Token=\"$token\""))
             assertFalse(request.requestUrl.toString().contains(token))

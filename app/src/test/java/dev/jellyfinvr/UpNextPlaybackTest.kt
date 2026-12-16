@@ -217,7 +217,7 @@ class UpNextPlaybackTest {
 
     @Test fun aFailedOriginalFallsBackToCompatibilityOnce() {
         val opened = mutableListOf<String>()
-        controller.compatibility = { _, id ->
+        controller.compatibility = { _, id, _ ->
             opened += id
             java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8"
         }
@@ -239,7 +239,7 @@ class UpNextPlaybackTest {
     }
 
     @Test fun stoppingBeforeTheFallbackCancelsIt() {
-        controller.compatibility = { _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
+        controller.compatibility = { _, _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
         open(first)
         // The failure and Stop land in the same main-thread turn, before the switch runs.
         engines.single().onFailed(PlaybackFailure.DECODER)
@@ -251,7 +251,7 @@ class UpNextPlaybackTest {
     }
 
     @Test fun aCancelledFallbackCanStillHappenLater() {
-        controller.compatibility = { _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
+        controller.compatibility = { _, _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
         open(first)
         // Switching player before the fallback runs cancels it...
         engines.single().onFailed(PlaybackFailure.DECODER)
@@ -267,7 +267,7 @@ class UpNextPlaybackTest {
     }
 
     @Test fun theFallbackExplanationSurvivesARestart() {
-        controller.compatibility = { _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
+        controller.compatibility = { _, _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
         open(first)
         tap("mpv")
         engines.last().onFailed(PlaybackFailure.DECODER)
@@ -283,7 +283,7 @@ class UpNextPlaybackTest {
     }
 
     @Test fun aFallbackWhileFocusIsAwayWaitsForPlay() {
-        controller.compatibility = { _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
+        controller.compatibility = { _, _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
         open(first)
         engines.single().onFailed(PlaybackFailure.DECODER)
         controller.pause()
@@ -300,8 +300,44 @@ class UpNextPlaybackTest {
         assertEquals(2, engines.size)
     }
 
+    @Test fun changingTheConvertedQualityRestartsOnlyAConvertedStream() {
+        val asked = mutableListOf<CompatQuality>()
+        controller.compatibility = { _, _, quality ->
+            asked += quality
+            java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8"
+        }
+        open(first)
+        // On the original file the choice is saved for later without restarting anything.
+        tap("Converted: 1080p · 10 Mbps")
+        idle()
+        assertEquals(1, engines.size)
+        assertTrue(buttons().contains("Converted: 720p · 4 Mbps"))
+        tap("Compatibility")
+        settle { engines.size == 2 }
+        tap("Converted: 720p · 4 Mbps")
+        settle { engines.size == 3 }
+        assertEquals(listOf(CompatQuality.MEDIUM, CompatQuality.LOW), asked)
+        // Once the converted title has ended, the choice is only saved; nothing replays.
+        engines.last().onEnded()
+        idle()
+        tap("Converted: 480p · 1.5 Mbps")
+        idle()
+        assertEquals(3, engines.size)
+        tap("Converted: 1080p · 20 Mbps")
+        tap("Converted: 1080p · 10 Mbps")
+        tap("Converted: 720p · 4 Mbps")
+        // The choice is remembered by a new controller.
+        val again = PlaybackController(activity)
+        again.compatibility = controller.compatibility
+        again.extras = { _, _ -> PlaybackController.Extras(emptyList(), null) }
+        again.openTitle(account, first, resume = false)
+        idle()
+        assertTrue(views(again.controls()).filterIsInstance<Button>().any { it.text == "Converted: 480p · 1.5 Mbps" })
+        again.close()
+    }
+
     @Test fun networkFailuresDoNotFallBack() {
-        controller.compatibility = { _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
+        controller.compatibility = { _, _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
         open(first)
         engines.single().onFailed(PlaybackFailure.SOURCE)
         idle()
