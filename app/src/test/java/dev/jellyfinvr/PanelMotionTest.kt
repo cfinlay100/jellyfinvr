@@ -41,7 +41,7 @@ class PanelMotionTest {
         assertEquals(offset, motion.controls(motion.layout(base, FLOATING), FLOATING))
         motion.centre(FLOATING)
         assertEquals(offset, motion.controls(base, FLOATING))
-        motion.resetControls()
+        motion.resetControls(FLOATING)
         assertEquals(original, motion.controls(base, FLOATING))
     }
 
@@ -55,5 +55,25 @@ class PanelMotionTest {
         motion.centre(LIBRARY)
         assertEquals(Aim(), motion.library)
         assertEquals(Aim(45f, -55f), motion.picture(base, FLOATING))
+    }
+
+    @Test fun cinemaBarMovesOnItsOwnAndHasItsOwnOffset() {
+        val before = motion.controls(base, CINEMA)
+        val floating = motion.controls(base, FLOATING)
+        motion.move(base, CINEMA, true, Aim(15f, -7f))
+        assertEquals(Aim(), motion.picture(base, CINEMA))
+        assertEquals(Aim(15f, before.pitch - 7f), motion.controls(base, CINEMA))
+        assertEquals(floating, motion.controls(base, FLOATING))
+        motion.resetControls(CINEMA)
+        assertEquals(before, motion.controls(base, CINEMA))
+    }
+
+    @Test fun gripTargetsTheVisibleBarNotTransparentSpaceBelowIt() {
+        assertTrue(hitsDeck(0f, .2f, 0f, 0f, 0f, 1f, .33f))
+        assertTrue(hitsDeck(.2f, -.1f, .15f, -.2f, .3f, 1f, .33f))
+        assertFalse(hitsDeck(0f, -.2f, 0f, 0f, 0f, 1f, .33f))
+        assertTrue(hitsDeck(0f, -.2f, 0f, 0f, 0f, 1f, 1f))
+        assertFalse(hitsDeck(.6f, .2f, 0f, 0f, 0f, 1f, 1f))
+        assertFalse(hitsDeck(0f, .2f, 0f, 0f, 0f, -1f, 1f))
     }
 }

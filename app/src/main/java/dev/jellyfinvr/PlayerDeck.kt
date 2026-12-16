@@ -39,14 +39,24 @@ internal class PlayerDeck(
     private var playing = playback.running
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
+    private val card = GradientDrawable().apply {
+        cornerRadius = dp(34).toFloat()
+        setColor(Color.argb(246, 16, 23, 34))
+        setStroke(dp(2), Color.rgb(56, 84, 108))
+    }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        val popup = playback.volumePopupHeight
+        val extra = if (popup > 0) popup + dp(18) else 0
+        card.setBounds(0, 0, width, height - extra)
+        card.draw(canvas)
+        super.onDraw(canvas)
+    }
+
     init {
         orientation = VERTICAL
+        setWillNotDraw(false)
         setPadding(dp(24), dp(16), dp(24), dp(18))
-        background = GradientDrawable().apply {
-            cornerRadius = dp(34).toFloat()
-            setColor(Color.argb(246, 16, 23, 34))
-            setStroke(dp(2), Color.rgb(56, 84, 108))
-        }
         addView(tabs)
         listOf("Playback", "Screen", "Cinema", "Close settings").forEachIndexed { index, label ->
             val button = Button(context).apply {

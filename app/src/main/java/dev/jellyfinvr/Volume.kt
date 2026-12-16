@@ -52,12 +52,12 @@ internal class QuickVolume(
     onClose: () -> Unit,
 ) : LinearLayout(context) {
     private val amount = TextView(context).apply {
-        textSize = 26f
+        textSize = 19f
         typeface = DeckStyle.MEDIUM
         setTextColor(DeckStyle.CYAN)
         gravity = Gravity.END or Gravity.CENTER_VERTICAL
         maxLines = 1
-        minEms = 3
+        minWidth = dp(60)
     }
     private val slider = SeekBar(context).apply {
         max = Volume.MAX
@@ -74,11 +74,11 @@ internal class QuickVolume(
             shape = GradientDrawable.OVAL
             setColor(DeckStyle.CYAN_BRIGHT)
             setStroke(dp(3), DeckStyle.INK)
-            setSize(dp(34), dp(34))
+            setSize(dp(28), dp(28))
         }
         minHeight = dp(12)
         maxHeight = dp(12)
-        setPadding(dp(26), 0, dp(26), 0)
+        setPadding(dp(16), 0, dp(16), 0)
         setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             private var dragging = false
             override fun onStartTrackingTouch(bar: SeekBar) { dragging = true }
@@ -100,35 +100,28 @@ internal class QuickVolume(
     init {
         orientation = VERTICAL
         visibility = GONE
-        setPadding(dp(18), dp(8), dp(10), dp(10))
-        background = GradientDrawable().apply {
-            cornerRadius = dp(24).toFloat()
-            setColor(DeckStyle.SURFACE)
-            setStroke(dp(2), DeckStyle.CYAN_DEEP)
-        }
+        // The small pointer lines up with the centre of the speaker in the row above.
+        addView(android.view.View(context).apply {
+            rotation = 45f
+            setBackgroundColor(DeckStyle.CYAN_DEEP)
+        }, LayoutParams(dp(16), dp(16)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = -dp(8)
+        })
         addView(LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(TextView(context).apply {
-                text = "Volume"
-                textSize = 21f
-                typeface = DeckStyle.MEDIUM
-                letterSpacing = 0.02f
-                setTextColor(DeckStyle.TEXT)
-                maxLines = 1
-            })
-            addView(slider, LayoutParams(0, dp(80), 1f))
+            setPadding(dp(4), 0, 0, 0)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(36).toFloat()
+                setColor(DeckStyle.SURFACE)
+                setStroke(dp(2), DeckStyle.CYAN_DEEP)
+            }
+            addView(slider, LayoutParams(0, dp(76), 1f))
             addView(amount)
-            addView(glyphButton(context, Glyph.CLOSE, dp(30), DeckStyle.TEXT, DeckStyle.CYAN, dp(6)).apply {
+            addView(glyphButton(context, Glyph.CLOSE, dp(26), DeckStyle.TEXT, DeckStyle.CYAN, dp(9)).apply {
                 backgroundTintList = theatreTint(DeckStyle.TRACK)
                 setOnClickListener { onClose() }
-            }, LayoutParams(dp(80), dp(80)).apply { setMargins(dp(10), 0, 0, 0) })
-        })
-        addView(TextView(context).apply {
-            text = "Tap the speaker again for audio tracks"
-            textSize = 18f
-            typeface = DeckStyle.REGULAR
-            setTextColor(DeckStyle.MUTED)
-            setPadding(0, 0, 0, dp(2))
+            }, LayoutParams(dp(76), dp(76)))
         })
     }
 
@@ -151,6 +144,7 @@ internal class QuickVolume(
     }
 
     fun hide() {
+        if (open) onCommit(slider.progress)
         visibility = GONE
     }
 

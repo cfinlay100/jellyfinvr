@@ -4,6 +4,7 @@ import android.os.SystemClock
 import com.meta.spatial.core.Entity
 import com.meta.spatial.core.Query
 import com.meta.spatial.core.Quaternion
+import com.meta.spatial.core.Pose
 import com.meta.spatial.core.SystemBase
 import com.meta.spatial.runtime.ButtonBits
 import com.meta.spatial.toolkit.Controller
@@ -49,25 +50,30 @@ internal class StickRepeat {
 internal class PanelShortcuts {
     private var waitingForRelease = false
     private val stick = StickRepeat()
+    private var resetAt: Long? = null
 
     fun handle(
         mode: PanelMode, hidden: Boolean, togglePressed: Boolean, revealPressed: Boolean,
         pointerPressed: Boolean, pointerHeld: Boolean, stickClicked: Boolean,
-        direction: PanelAction?, now: Long,
+        direction: PanelAction?, now: Long, stickHeld: Boolean = stickClicked,
     ): PanelAction? {
         val library = mode == PanelMode.LIBRARY
         if (library || !hidden) waitingForRelease = false
-        if (togglePressed || stickClicked) {
+        // A squeeze on the stick while steering must never activate a card or reset zoom.
+        if (mode != PanelMode.FLOATING || direction != null || !stickHeld || togglePressed) {
+            resetAt = null
+        } else if (stickClicked && resetAt == null) {
+            resetAt = now + 600L
+        } else if (now >= (resetAt ?: Long.MAX_VALUE)) {
+            resetAt = null
+            return PanelAction.RESET_SIZE
+        }
+        if (togglePressed) {
             waitingForRelease = false
             stick.blockUntilNeutral()
-            return when {
-                library -> PanelAction.SELECT
-                togglePressed -> PanelAction.TOGGLE_PLAY
-                mode == PanelMode.FLOATING -> PanelAction.RESET_SIZE
-                else -> PanelAction.REVEAL
-            }
+            return if (library) PanelAction.SELECT else PanelAction.TOGGLE_PLAY
         }
-        if (revealPressed && (library || (!hidden && mode == PanelMode.FLOATING))) return PanelAction.CENTRE
+        if (revealPressed && (library || !hidden)) return PanelAction.CENTRE
         if (!library && hidden) {
             if (revealPressed || pointerPressed) waitingForRelease = true
             if (waitingForRelease && !pointerHeld) {
@@ -79,6 +85,7 @@ internal class PanelShortcuts {
     }
 
     fun reset() {
+        resetAt = null
         waitingForRelease = false
         stick.blockUntilNeutral()
     }
@@ -112,8 +119,8 @@ internal class QuestInput(
     private val mode: () -> PanelMode,
     private val hidden: () -> Boolean,
     private val action: (PanelAction) -> Unit,
-    private val grab: (Boolean) -> Unit,
-    private val grabFrame: () -> Quaternion?,
+    private val grab: (Boolean, Boolean) -> Unit,
+    private val grabFrame: (Pose) -> Quaternion?,
     private val move: (Aim) -> Unit,
 ) : SystemBase() {
     private val shortcuts = PanelShortcuts()
@@ -134,7 +141,7 @@ internal class QuestInput(
     private fun release() {
         if (drag.active) {
             drag.release()
-            grab(false)
+            grab(false, false)
         }
     }
 
@@ -161,21 +168,19 @@ internal class QuestInput(
             if (physical) {
                 pressed = pressed or edge
                 buttons = buttons or state
-                if (current != PanelMode.CINEMA) {
-                    val wasActive = drag.active
-                    if (drag.follows(entity, edge and squeeze != 0, state and squeeze != 0)) {
-                        dragging = true
-                        if (!wasActive) {
-                            // A controls-only drag uses the reclined picture as its reference frame.
-                            worldToGrab = grabFrame()?.inverse()
-                            grab(true)
-                        }
-                        val pose = getAbsoluteTransform(entity)
-                        // A point along the ray responds to both wrist turns and hand translation.
-                        val endpoint = pose.t + pose.forward() * 1.5f
-                        val point = worldToGrab?.times(endpoint) ?: endpoint
-                        drag.sample(Aim.fromPoint(point.x, point.y, point.z))?.let(move)
+                val wasActive = drag.active
+                if ((current != PanelMode.CINEMA || !hidden()) &&
+                    drag.follows(entity, edge and squeeze != 0, state and squeeze != 0)) {
+                    dragging = true
+                    val pose = getAbsoluteTransform(entity)
+                    if (!wasActive) {
+                        // Lock the target at grip-down, even when the pointer then crosses an edge.
+                        worldToGrab = grabFrame(pose)?.inverse()
+                        grab(true, worldToGrab != null)
                     }
+                    val endpoint = pose.t + pose.forward() * 1.5f
+                    val point = worldToGrab?.times(endpoint) ?: endpoint
+                    drag.sample(Aim.fromPoint(point.x, point.y, point.z))?.let(move)
                 }
             }
             val click = if (physical) trigger else trigger or toggle or reveal
@@ -191,7 +196,8 @@ internal class QuestInput(
             else -> null
         }
         shortcuts.handle(current, hidden(), pressed and toggle != 0, pressed and reveal != 0,
-            pointerPressed, pointerHeld, pressed and stickClick != 0, direction, SystemClock.uptimeMillis())
+            pointerPressed, pointerHeld, pressed and stickClick != 0, direction, SystemClock.uptimeMillis(),
+            buttons and stickClick != 0)
             ?.let(action)
     }
 }

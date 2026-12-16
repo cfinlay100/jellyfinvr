@@ -29,7 +29,7 @@ internal class PanelMotion {
     var library = Aim()
         private set
     private var floating = Aim()
-    private var relativeControls: Aim? = null
+    private val offsets = mutableMapOf<PanelMode, Aim>()
     private var zoom: Float? = null
 
     fun layout(base: ScreenLayout, mode: PanelMode): ScreenLayout =
@@ -49,7 +49,7 @@ internal class PanelMotion {
     }
 
     fun controls(base: ScreenLayout, mode: PanelMode): Aim {
-        if (mode == PanelMode.FLOATING) relativeControls?.let { return it }
+        offsets[mode]?.let { return it }
         val envelope = if (mode == PanelMode.FLOATING) base.copy(size = ScreenLayout.MAX_SIZE) else base
         return Aim(pitch = envelope.controlsPlacement(false).pitch + envelope.elevation)
     }
@@ -57,16 +57,29 @@ internal class PanelMotion {
     fun move(base: ScreenLayout, mode: PanelMode, controlsOnly: Boolean, delta: Aim) {
         when {
             mode == PanelMode.LIBRARY -> library = library.moved(delta, -89f, 70f)
-            mode == PanelMode.CINEMA -> return
-            controlsOnly -> relativeControls = controls(base, mode).moved(delta, -60f, 65f)
-            else -> floating = floating.moved(delta, base.elevation - 90f, base.elevation + 50f)
+            controlsOnly -> offsets[mode] = controls(base, mode).moved(delta, -60f, 65f)
+            mode == PanelMode.FLOATING -> floating = floating.moved(delta, base.elevation - 90f, base.elevation + 50f)
         }
     }
 
-    fun resetControls() { relativeControls = null }
+    fun resetControls(mode: PanelMode) { offsets.remove(mode) }
 
     fun centre(mode: PanelMode) {
         if (mode == PanelMode.LIBRARY) library = Aim()
         if (mode == PanelMode.FLOATING) floating = Aim()
     }
+}
+
+/** Controller ray in the panel's unscaled orientation, with its origin at the viewer.
+ * The deck occupies the top of a taller transparent panel. Only the drawn portion is grabbable.
+ */
+internal fun hitsDeck(x: Float, y: Float, z: Float, dx: Float, dy: Float, dz: Float, fraction: Float): Boolean {
+    if (dz <= .001f || fraction <= 0f) return false
+    val t = (ScreenLayout.CONTROLS_DISTANCE - z) / dz
+    if (t < 0f) return false
+    val height = ScreenLayout.CONTROLS_HEIGHT * ScreenLayout.CONTROLS_SCALE
+    val halfWidth = ScreenLayout.CONTROLS_WIDTH * ScreenLayout.CONTROLS_SCALE / 2
+    val fromTop = height / 2 - (y + t * dy)
+    return kotlin.math.abs(x + t * dx) <= halfWidth + .015f &&
+        fromTop in -.015f..(height * fraction.coerceAtMost(1f) + .015f)
 }

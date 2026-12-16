@@ -344,7 +344,7 @@ class LibraryPanelTest {
         val plays = mutableListOf<String>()
         open(onPlay = { title, _ -> plays += title.name })
         waitFor("home laid out") { laidOut("Signal") && laidOut("Fresh Arrival") && laidOut("Harbour Lights") }
-        assertNotNull(find("Hold grip to move · Stick to browse · Click to select"))
+        assertNotNull(find("Hold grip to move · Stick to browse · A or X to select"))
         assertNull("no highlight before the stick is used", panel!!.focusedView)
 
         press(KeyEvent.KEYCODE_DPAD_DOWN)

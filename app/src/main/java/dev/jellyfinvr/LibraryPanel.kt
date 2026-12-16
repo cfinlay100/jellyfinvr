@@ -557,7 +557,7 @@ class LibraryPanel(
         showEmpty("Your library is ready", "Nothing is in progress or newly added. Browse your movies to start watching.",
             false, action = true)
       }
-      else -> message.text = "Hold grip to move · Stick to browse · Click to select"
+      else -> message.text = "Hold grip to move · Stick to browse · A or X to select"
     }
   }
 

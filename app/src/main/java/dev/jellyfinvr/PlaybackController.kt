@@ -108,6 +108,7 @@ class PlaybackController(private val activity: Activity) {
     /** Player-local volume; every engine gets it before its first sound. */
     private var volume = volumeStore.load()
     private val quickVolume = QuickVolume(activity, ::changeVolume, volumeStore::save, ::closeVolume)
+    internal val volumePopupHeight get() = if (quickVolume.open) quickVolume.height else 0
     private val notice = TextView(activity).apply {
         textSize = 19f
         typeface = DeckStyle.MEDIUM
@@ -231,7 +232,13 @@ class PlaybackController(private val activity: Activity) {
                         more = icon(Glyph.SETTINGS) { onMore() }
                     }
                 }
-                addView(quickVolume, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(2), dp(8), dp(2), 0) })
+                // Anchor to the speaker, two icons in from the end of the transport.
+                val popupWidth = dp(380)
+                addView(quickVolume, LinearLayout.LayoutParams(popupWidth, -2).apply {
+                    gravity = Gravity.END
+                    topMargin = dp(18)
+                    marginEnd = (dp(ICON_DP) + 2 * dp(3)) * 5 / 2 - popupWidth / 2
+                })
                 options = row {
                     button("Slower") { changeSpeed(PlaybackUi.slower(speed)) }
                     speedButton = button("1×", 0.8f) { changeSpeed(1f) }

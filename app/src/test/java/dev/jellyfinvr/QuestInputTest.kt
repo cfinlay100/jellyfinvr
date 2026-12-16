@@ -11,8 +11,8 @@ class QuestInputTest {
     private fun frame(
         mode: PanelMode = FLOATING, hidden: Boolean = true, toggle: Boolean = false,
         reveal: Boolean = false, pressed: Boolean = false, held: Boolean = pressed,
-        click: Boolean = false, direction: PanelAction? = null, now: Long = 0,
-    ) = input.handle(mode, hidden, toggle, reveal, pressed, held, click, direction, now)
+        click: Boolean = false, direction: PanelAction? = null, now: Long = 0, stickHeld: Boolean = click,
+    ) = input.handle(mode, hidden, toggle, reveal, pressed, held, click, direction, now, stickHeld)
 
     @Test fun quickPlayNeverRevealsOrClicksAndWinsOverSimultaneousTrigger() {
         for (hidden in listOf(true, false)) {
@@ -55,22 +55,37 @@ class QuestInputTest {
         assertEquals(ZOOM_IN, frame(direction = UP))
         assertEquals(ZOOM_OUT, frame(direction = DOWN))
         assertNull(frame(direction = RIGHT))
-        assertEquals(RESET_SIZE, frame(click = true))
-        assertEquals(SELECT, frame(LIBRARY, click = true))
+        assertNull(frame(click = true))
+        assertNull(frame(LIBRARY, click = true))
+        assertEquals(RIGHT, frame(LIBRARY, click = true, direction = RIGHT))
+        assertNull(frame(LIBRARY, stickHeld = true, now = 900))
         assertEquals(CENTRE, frame(LIBRARY, reveal = true))
-        assertNull(frame(CINEMA, reveal = true, hidden = false))
+        assertEquals(CENTRE, frame(CINEMA, reveal = true, hidden = false))
     }
 
-    @Test fun repeatRateIsTimeBasedAndClickRequiresNeutralBeforeZoomingAgain() {
+    @Test fun zoomContinuesWhenTheStickIsClickedWhileMoving() {
         assertEquals(ZOOM_IN, frame(direction = UP))
         assertNull(frame(direction = UP, now = 339))
         assertEquals(ZOOM_IN, frame(direction = UP, now = 340))
         assertNull(frame(direction = UP, now = 449))
         assertEquals(ZOOM_IN, frame(direction = UP, now = 450))
-        assertEquals(RESET_SIZE, frame(click = true, direction = UP, now = 451))
-        assertNull(frame(direction = UP, now = 999))
+        assertNull(frame(click = true, direction = UP, now = 451))
+        assertEquals(ZOOM_IN, frame(direction = UP, now = 999, stickHeld = true))
         assertNull(frame())
         assertEquals(ZOOM_IN, frame(direction = UP, now = 1000))
+    }
+
+    @Test fun zoomResetRequiresOneContinuousCentredHold() {
+        assertNull(frame(click = true))
+        assertNull(frame(now = 100))
+        assertNull(frame(now = 601))
+        assertNull(frame(click = true, now = 700))
+        assertNull(frame(stickHeld = true, now = 1299))
+        assertEquals(RESET_SIZE, frame(stickHeld = true, now = 1300))
+        assertNull(frame(stickHeld = true, now = 2000))
+        assertNull(frame(click = true, now = 2100))
+        assertEquals(ZOOM_OUT, frame(direction = DOWN, now = 2200, stickHeld = true))
+        assertNull(frame(now = 3000, stickHeld = true))
     }
 
     @Test fun gripHasOneOwnerAndReacquiresWithoutJumping() {

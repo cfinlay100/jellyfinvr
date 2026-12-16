@@ -100,7 +100,8 @@ class QuestActivity : AppSystemActivity() {
     }
   private var moveControlsOnly = false
   private var moveButton: Button? = null
-  private var motionRow: View? = null
+  private var centreButton: Button? = null
+  private var draggingControls = false
   private var grabbing = false
   private var panelScale = 1f
   private var saveArmed = false
@@ -175,8 +176,8 @@ class QuestActivity : AppSystemActivity() {
         mode = { panelMode },
         hidden = { controlsCollapsed },
         action = { command -> runOnUiThread { handleShortcut(command) } },
-        grabFrame = { if (watching && moveControlsOnly) pictureRotation() else null },
-        grab = { held -> runOnUiThread { setGrabbing(held) } },
+        grabFrame = ::gripFrame,
+        grab = { held, controls -> runOnUiThread { setGrabbing(held, controls) } },
         move = { delta -> runOnUiThread { movePanel(delta) } },
     ))
     layoutScene()
@@ -204,10 +205,10 @@ class QuestActivity : AppSystemActivity() {
     }
     when (command) {
       PanelAction.CENTRE -> {
-        if (grabbing || panelMode != PanelMode.FLOATING) return
+        if (grabbing) return
         armControls(false)
         motion.centre(panelMode)
-        motion.resetControls()
+        motion.resetControls(panelMode)
         layoutScene()
       }
       PanelAction.TOGGLE_PLAY -> playback.quickToggle()
@@ -227,7 +228,23 @@ class QuestActivity : AppSystemActivity() {
     }
   }
 
-  private fun setGrabbing(held: Boolean) {
+  private fun gripFrame(ray: Pose): Quaternion? {
+    if (!watching) return null
+    val picture = pictureRotation()
+    if (panelMode == PanelMode.CINEMA || moveControlsOnly) return picture
+    if (controlsCollapsed) return null
+    val bar = deck ?: return null
+    val height = (bar.parent as? View)?.height ?: return null
+    if (height <= 0) return null
+    val inverse = (picture * motion.controls(displayLayout, panelMode).rotation()).inverse()
+    val origin = inverse * ray.t
+    val direction = inverse * ray.forward()
+    return if (hitsDeck(origin.x, origin.y, origin.z, direction.x, direction.y, direction.z,
+            bar.height.toFloat() / height)) picture else null
+  }
+
+  private fun setGrabbing(held: Boolean, controls: Boolean = false) {
+    draggingControls = held && controls
     grabbing = held
     deck?.setGrabbing(held)
     if (!held) armControls(false)
@@ -241,10 +258,10 @@ class QuestActivity : AppSystemActivity() {
   }
 
   private fun movePanel(delta: Aim) {
-    if (!grabbing || !sceneReady || !wasFocused || panelMode == PanelMode.CINEMA) return
-    motion.move(displayLayout, panelMode, moveControlsOnly, delta)
+    if (!grabbing || !sceneReady || !wasFocused) return
+    motion.move(displayLayout, panelMode, draggingControls, delta)
     placeControls()
-    if (watching && !moveControlsOnly) placeScreen()
+    if (watching && !draggingControls && panelMode == PanelMode.FLOATING) placeScreen()
   }
 
   override fun registerPanels(): List<PanelRegistration> =
@@ -382,7 +399,7 @@ class QuestActivity : AppSystemActivity() {
       tap("Reset") {
         motion.clearZoom()
         motion.centre(panelMode)
-        motion.resetControls()
+        motion.resetControls(panelMode)
         armControls(false)
         adjust { ScreenLayout(aspect = it.aspect) }
       }
@@ -400,16 +417,15 @@ class QuestActivity : AppSystemActivity() {
       moveButton = tap("Move controls") { armControls(!moveControlsOnly) }
       tap("Reset controls") {
         armControls(false)
-        motion.resetControls()
+        motion.resetControls(panelMode)
         placeControls()
       }
-      tap("Centre picture") {
+      centreButton = tap("Centre picture") {
         armControls(false)
         motion.centre(panelMode)
         layoutScene()
       }
     }
-    motionRow = screen.getChildAt(screen.childCount - 1)
     home?.close()
     val browser = HomePanel(ctx,
         play = { account, title, resume ->
@@ -620,7 +636,8 @@ class QuestActivity : AppSystemActivity() {
       passthroughButton?.backgroundTintList = if (current == Surroundings.PASSTHROUGH) active else idle
       voidButton?.backgroundTintList = if (current == Surroundings.VOID) active else idle
       cinemaButton?.backgroundTintList = if (current == Surroundings.CINEMA) active else idle
-      motionRow?.visibility = if (environment.cinema) View.GONE else View.VISIBLE
+      moveButton?.visibility = if (environment.cinema) View.GONE else View.VISIBLE
+      centreButton?.visibility = if (environment.cinema) View.GONE else View.VISIBLE
       sizeLabel?.text = if (moveControlsOnly) "Hold either grip to move the controls. Release to link them here." else note ?: "%.0f%%  ·  %.2f m away  ·  tilt %.0f°  ·  subtitles %.2f m".format(
           motion.layout(displayLayout, panelMode).size * 100, displayLayout.distance, displayLayout.elevation, displayLayout.subtitleDistance)
     }

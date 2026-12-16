@@ -199,7 +199,6 @@ class PlayerDeckTest {
         tap("Audio")
         assertNotNull(slider())
         assertTrue("100%" in texts())
-        assertTrue("Tap the speaker again for audio tracks" in texts())
         // Still the compact bar: settings stays closed.
         assertTrue(visible().none { it.text == "Close settings" })
         tap("Audio")
@@ -257,9 +256,18 @@ class PlayerDeckTest {
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun quickVolumeIsLargeAndReadable() {
+    @Test fun quickVolumeStaysUnderSpeakerWithoutMovingTransport() {
         val timeline = views(deck).filterIsInstance<SeekBar>().single { it.isShown }.parent as Timeline
         timeline.update(3_675_000L, 8_107_000L)
+        fun centre(view: View): Pair<Int, Int> {
+            val xy = IntArray(2)
+            view.getLocationInWindow(xy)
+            return (xy[0] + view.width / 2) to (xy[1] + view.height / 2)
+        }
+        val speaker = visible().single { it.label() == "Audio" }
+        snapshot("before-volume")
+        val before = centre(speaker)
+        val originalHeight = deck.height
         tap("Audio")
         val bar = slider()!!
         repeat(7) { bar.onKeyDown(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT)) }
@@ -268,7 +276,12 @@ class PlayerDeckTest {
         assertTrue("65%" in texts())
         assertTrue(bar.height >= 76)
         assertTrue(visible().all { it.height >= 76 })
-        assertTrue(deck.height <= 400)
+        val popup = bar.parent.parent as QuickVolume
+        assertEquals(before, centre(speaker))
+        assertEquals(before.first, centre(popup).first)
+        assertTrue(popup.width <= 400)
+        assertTrue(popup.height <= 90)
+        assertEquals(originalHeight, deck.height - popup.height - deck.paddingBottom)
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
