@@ -848,7 +848,8 @@ class PlaybackController(private val activity: Activity) {
         chaptersButton.selected(chaptersOpen)
         compatButton.selected(compat)
         compatButton.text = if (compat) "Compatibility ✓" else "Compatibility"
-        qualityButton.visibility = compatButton.visibility
+        // Only a converted stream has a quality to change; the original plays as it is.
+        qualityButton.visibility = if (compat && compatButton.visibility == View.VISIBLE) View.VISIBLE else View.GONE
         qualityButton.text = "Converted: ${qualities.quality.label}"
         speedButton.text = PlaybackUi.speedLabel(speed)
         val open = chooser.state?.kind

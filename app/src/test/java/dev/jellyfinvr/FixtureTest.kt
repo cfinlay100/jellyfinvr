@@ -63,6 +63,14 @@ class FixtureTest {
             assertEquals(PlaybackNegotiation.Decision.Original, decide(HardwareDecoders.Decoder("video/avc", 1920, 1080, listOf(8))))
             assertEquals(PlaybackNegotiation.Decision.Convert("H.264"), decide(HardwareDecoders.Decoder("video/hevc", 1920, 1080, listOf(1))))
             assertEquals(PlaybackNegotiation.Decision.Convert("H.264"), decide(HardwareDecoders.Decoder("video/avc", 64, 64, listOf(8))))
+            // Each Converted choice reaches the server as its size and bitrate ceiling.
+            for (q in CompatQuality.entries) {
+                val url = api.playbackInfo(a, movie.id, PlaybackNegotiation.request(a.userId, q))
+                    .getJSONArray("MediaSources").getJSONObject(0).getString("TranscodingUrl").let { "http://x$it".toHttpUrl() }
+                assertEquals(q.width.toString(), url.queryParameter("MaxWidth"))
+                assertEquals(q.height.toString(), url.queryParameter("MaxHeight"))
+                assertTrue(url.queryParameter("VideoBitrate")!!.toInt() <= q.bitrate)
+            }
             CompatibilityStream(a, movie.id).use { source ->
                 assertTrue(source.url.endsWith(".m3u8"))
                 fun entry(text: String) = text.lines().first { it.isNotBlank() && !it.startsWith("#") }

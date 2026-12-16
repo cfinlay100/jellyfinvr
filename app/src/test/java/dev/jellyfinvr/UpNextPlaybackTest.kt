@@ -307,33 +307,25 @@ class UpNextPlaybackTest {
             java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8"
         }
         open(first)
-        // On the original file the choice is saved for later without restarting anything.
-        tap("Converted: 1080p · 10 Mbps")
-        idle()
-        assertEquals(1, engines.size)
-        assertTrue(buttons().contains("Converted: 720p · 4 Mbps"))
+        // The original plays as it is, so there's no quality to pick.
+        assertFalse(buttons().any { it.startsWith("Converted:") })
         tap("Compatibility")
         settle { engines.size == 2 }
-        tap("Converted: 720p · 4 Mbps")
+        tap("Converted: 1080p · 10 Mbps")
         settle { engines.size == 3 }
-        assertEquals(listOf(CompatQuality.MEDIUM, CompatQuality.LOW), asked)
+        assertEquals(listOf(CompatQuality.STANDARD, CompatQuality.MEDIUM), asked)
         // Once the converted title has ended, the choice is only saved; nothing replays.
         engines.last().onEnded()
         idle()
-        tap("Converted: 480p · 1.5 Mbps")
+        tap("Converted: 720p · 4 Mbps")
         idle()
         assertEquals(3, engines.size)
-        tap("Converted: 1080p · 20 Mbps")
-        tap("Converted: 1080p · 10 Mbps")
-        tap("Converted: 720p · 4 Mbps")
-        // The choice is remembered by a new controller.
-        val again = PlaybackController(activity).apply { decide = null }
-        again.compatibility = controller.compatibility
-        again.extras = { _, _ -> PlaybackController.Extras(emptyList(), null) }
-        again.openTitle(account, first, resume = false)
-        idle()
-        assertTrue(views(again.controls()).filterIsInstance<Button>().any { it.text == "Converted: 480p · 1.5 Mbps" })
-        again.close()
+        assertEquals(CompatQuality.LOW, CompatQualityStore(activity).quality)
+        // Back on the original, the button goes away again.
+        tap("Compatibility ✓")
+        settle { engines.size == 4 }
+        assertFalse(buttons().any { it.startsWith("Converted:") })
+        CompatQualityStore(activity).quality = CompatQuality.DEFAULT
     }
 
     @Test fun theServerChoosesConversionBeforeTheFirstStart() {
