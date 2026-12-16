@@ -2,8 +2,8 @@
 """Run FixtureTest against a disposable loopback Jellyfin container.
 
 The container uses a pinned local image, a random loopback port, no host
-volumes and no outbound DNS. It holds one synthetic film and one synthetic
-episode, a random throwaway password, and is removed when the script exits.
+volumes and no outbound DNS. It holds one synthetic film and two synthetic
+episodes, a random throwaway password, and is removed when the script exits.
 """
 
 import argparse
@@ -39,6 +39,7 @@ mkdir -p "/media/Movies" "/media/Shows/Orbit/Season 01"
   -c:v libx264 -preset ultrafast -crf 35 -pix_fmt yuv420p -g 50 \
   -c:a aac -b:a 32k -ac 1 "/media/Movies/Signal (2025).mkv"
 cp "/media/Movies/Signal (2025).mkv" "/media/Shows/Orbit/Season 01/Orbit S01E01.mkv"
+cp "/media/Movies/Signal (2025).mkv" "/media/Shows/Orbit/Season 01/Orbit S01E02.mkv"
 """
 QUIET_LIBRARY = {
     "EnableInternetProviders": False,
@@ -135,7 +136,7 @@ def scanned(server):
     busy = any(task["State"] != "Idle" for task in tasks
                if task.get("Key") == "RefreshLibrary")
     return ("Movie", "Signal") in found and ("Series", "Orbit") in found \
-        and any(kind == "Episode" for kind, _ in found) and not busy
+        and sum(kind == "Episode" for kind, _ in found) >= 2 and not busy
 
 
 def check_results(path, started):

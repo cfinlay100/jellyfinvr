@@ -1,0 +1,264 @@
+package dev.jellyfinvr
+
+import android.app.Activity
+import android.graphics.SurfaceTexture
+import android.net.Uri
+import android.os.Looper
+import android.view.Surface
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.TextView
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.time.Duration
+
+/** Intro and credits skipping and next-episode autoplay against a scripted engine. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w1200dp-h720dp-mdpi")
+class UpNextPlaybackTest {
+    private class FakeEngine : Engine {
+        override var onAspect: (Float) -> Unit = {}
+        override var onTime: (Long, Long, Boolean) -> Unit = { _, _, _ -> }
+        override var onEnded: () -> Unit = {}
+        override var onFailed: (PlaybackFailure) -> Unit = {}
+        override var onTracks: (TrackList) -> Unit = {}
+        override val canDelaySubtitles = false
+        val seeks = mutableListOf<Long>()
+        var startMs = -1L
+        var closed = false
+        override fun play(uri: Uri, surface: Surface) = Unit
+        override fun playFrom(uri: Uri, surface: Surface, startMs: Long, reporter: ProgressReporter?) { this.startMs = startMs }
+        override fun toggle() = Unit
+        override fun seekBy(seconds: Int) = Unit
+        override fun seekTo(positionMs: Long) { seeks += positionMs }
+        override fun setSpeed(speed: Float) = Unit
+        override fun selectTrack(kind: TrackKind, id: String?) = Unit
+        override fun setSubtitleDelay(delayMs: Long) = Unit
+        override fun pause() = Unit
+        override fun close() { closed = true }
+    }
+
+    private val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+    private val controller = PlaybackController(activity)
+    private val engines = mutableListOf<FakeEngine>()
+    private val texture = SurfaceTexture(0)
+    private val account = Account("http://127.0.0.1:9", "4d9a8e7f6b5c4a3b2c1d0e9f8a7b6c5d", "alice",
+        "3f6c1a9e2b8d4f7a0c5e1b9d2a6f8c40", "quest-0f1e2d3c")
+    private val first = episode("a1b2c3d4e5f60718293a4b5c6d7e8f90", "Pilot", "S1:E1")
+    private val second = episode("b1b2c3d4e5f60718293a4b5c6d7e8f90", "Second", "S1:E2").copy(resumeMs = 42_000)
+    private val lookups = mutableListOf<String>()
+    private val extras = mutableMapOf<String, PlaybackController.Extras>()
+    private lateinit var panel: View
+
+    private fun episode(id: String, name: String, number: String) =
+        Title(id, name, "Episode", "", null, 0, 3_600_000, false, false, "Orbit · $number",
+            seriesId = "0a1b2c3d4e5f60718293a4b5c6d7e8f9")
+
+    @Before fun setUp() {
+        controller.createEngine = { _, _, _, _ -> FakeEngine().also { engines += it } }
+        controller.extras = { _, title ->
+            lookups += title.id
+            extras[title.id] ?: PlaybackController.Extras(emptyList(), null)
+        }
+        panel = controller.controls()
+        activity.setContentView(panel)
+        controller.surface(Surface(texture))
+        idle()
+    }
+
+    @After fun tearDown() {
+        controller.close()
+        idle()
+        texture.release()
+    }
+
+    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    /** Extras load on a worker thread and land on the main thread. */
+    private fun settle(done: () -> Boolean) {
+        repeat(200) {
+            idle()
+            if (done()) return
+            Thread.sleep(5)
+        }
+        idle()
+    }
+
+    private fun views(root: View = panel): List<View> =
+        if (root is ViewGroup) (0 until root.childCount).flatMap { views(root.getChildAt(it)) } + root else listOf(root)
+
+    private fun buttons() = views().filterIsInstance<Button>().filter { it.isShown }.map { it.text.toString() }
+    private fun shown() = views().filter { it.isShown }.filterIsInstance<TextView>().map { it.text.toString() }
+    private fun tap(label: String) {
+        views().filterIsInstance<Button>().single { it.isShown && it.text.toString() == label }.performClick()
+        idle()
+    }
+
+    private fun open(title: Title) {
+        controller.openTitle(account, title, resume = true)
+        settle { lookups.lastOrNull() == title.id }
+        // Let the result post back.
+        Thread.sleep(20)
+        idle()
+    }
+
+    @Test fun skipsIntroAndCreditsFromServerMarkers() {
+        extras[first.id] = PlaybackController.Extras(
+            listOf(Segment(Segment.Kind.INTRO, 5_000, 90_000), Segment(Segment.Kind.OUTRO, 3_300_000, 3_400_000)), null)
+        open(first)
+        val engine = engines.single()
+        engine.onTime(1_000, 3_600_000, false)
+        assertFalse("Skip intro" in buttons())
+        engine.onTime(6_000, 3_600_000, false)
+        tap("Skip intro")
+        assertEquals(listOf(90_000L), engine.seeks)
+        engine.onTime(90_000, 3_600_000, false)
+        assertFalse("Skip intro" in buttons())
+
+        // Credits followed by more of the film: a plain skip, even with no next episode.
+        engine.onTime(3_310_000, 3_600_000, false)
+        tap("Skip credits")
+        assertEquals(3_400_000L, engine.seeks.last())
+    }
+
+    @Test fun endOfEpisodeCountsDownToTheNextOneAndCanBeCancelled() {
+        extras[first.id] = PlaybackController.Extras(emptyList(), second)
+        open(first)
+        engines.single().onEnded()
+        assertTrue(shown().any { it == "Up next: S1:E2 · Second\nStarting in 10 s" })
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))
+        assertTrue(shown().any { it.endsWith("Starting in 7 s") })
+        tap("Cancel")
+        assertFalse(shown().any { it.startsWith("Up next") })
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(15))
+        assertEquals(1, engines.size)
+    }
+
+    @Test fun countdownStartsTheNextEpisodeFromItsResumePoint() {
+        extras[first.id] = PlaybackController.Extras(emptyList(), second)
+        open(first)
+        engines.single().onEnded()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+        settle { lookups.lastOrNull() == second.id }
+        assertEquals(2, engines.size)
+        assertTrue(engines.first().closed)
+        assertEquals(42_000L, engines.last().startMs)
+        assertTrue("Second" in shown())
+        assertEquals(listOf(first.id, second.id), lookups)
+    }
+
+    @Test fun creditsAtTheEndOfferTheNextEpisodeAtOnce() {
+        extras[first.id] = PlaybackController.Extras(listOf(Segment(Segment.Kind.OUTRO, 3_500_000, 3_598_000)), second)
+        open(first)
+        engines.single().onTime(3_510_000, 3_600_000, false)
+        tap("Next episode")
+        assertEquals(2, engines.size)
+        assertEquals(42_000L, engines.last().startMs)
+    }
+
+    @Test fun leavingPlaybackStopsTheCountdown() {
+        extras[first.id] = PlaybackController.Extras(emptyList(), second)
+        open(first)
+        engines.single().onEnded()
+        controller.back()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(15))
+        assertEquals(1, engines.size)
+        assertFalse(shown().any { it.startsWith("Up next") })
+    }
+
+    @Test fun replayingCancelsTheCountdown() {
+        extras[first.id] = PlaybackController.Extras(emptyList(), second)
+        open(first)
+        engines.single().onEnded()
+        views().filterIsInstance<Button>().single { it.contentDescription == "Replay" }.performClick()
+        idle()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(15))
+        assertEquals(2, engines.size)
+        assertEquals(0L, engines.last().startMs)
+        assertFalse(shown().any { it.startsWith("Up next") })
+    }
+
+    @Test fun losingFocusStopsTheCountdown() {
+        extras[first.id] = PlaybackController.Extras(emptyList(), second)
+        open(first)
+        engines.single().onEnded()
+        controller.pause()
+        idle()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(15))
+        assertEquals(1, engines.size)
+        assertFalse(shown().any { it.startsWith("Up next") })
+    }
+
+    @Test fun resumingAfterLosingFocusRestoresAutoplay() {
+        extras[first.id] = PlaybackController.Extras(emptyList(), second)
+        open(first)
+        controller.pause()
+        idle()
+        controller.quickToggle()
+        engines.single().onEnded()
+        assertTrue(shown().any { it.startsWith("Up next") })
+    }
+
+    @Test fun aLateLookupAfterLosingFocusDoesNotCountDown() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        controller.extras = { _, title ->
+            gate.await()
+            lookups += title.id
+            PlaybackController.Extras(emptyList(), second)
+        }
+        controller.openTitle(account, first, resume = true)
+        idle()
+        engines.single().onEnded()
+        controller.pause()
+        idle()
+        gate.countDown()
+        settle { lookups.isNotEmpty() }
+        Thread.sleep(20)
+        idle()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(15))
+        assertEquals(1, engines.size)
+        assertFalse(shown().any { it.startsWith("Up next") })
+    }
+
+    private fun snapshot(name: String) {
+        panel.measure(View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        panel.layout(0, 0, 1200, panel.measuredHeight)
+        val image = android.graphics.Bitmap.createBitmap(1200, panel.measuredHeight, android.graphics.Bitmap.Config.ARGB_8888)
+        image.eraseColor(android.graphics.Color.rgb(16, 23, 34))
+        panel.draw(android.graphics.Canvas(image))
+        val file = java.io.File("build/reports/panels/$name.png")
+        file.parentFile!!.mkdirs()
+        file.outputStream().use { image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        image.recycle()
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun promptsFitTheCompactBar() {
+        extras[first.id] = PlaybackController.Extras(listOf(Segment(Segment.Kind.INTRO, 5_000, 90_000)), second)
+        controller.compact(true)
+        // Native graphics doesn't treat the shared test surface as valid.
+        val reader = android.media.ImageReader.newInstance(64, 64, android.graphics.PixelFormat.RGBA_8888, 2)
+        controller.surface(reader.surface)
+        idle()
+        open(first)
+        engines.single().onTime(6_000, 3_600_000, false)
+        snapshot("skip-intro")
+        engines.single().onEnded()
+        snapshot("up-next")
+        val text = views().filterIsInstance<TextView>().single { it.isShown && it.text.startsWith("Up next") }
+        assertEquals(2, text.lineCount)
+        assertTrue(text.layout.getLineEnd(1) == text.text.length)
+    }
+}

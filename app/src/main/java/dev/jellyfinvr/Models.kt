@@ -12,7 +12,14 @@ data class Title(
     val played: Boolean, val favorite: Boolean, val subtitle: String,
     /** A parent's portrait poster (a series for its seasons and episodes), when it has one. */
     val posterId: String? = null, val posterTag: String? = null,
+    /** The series an episode belongs to, so playback can find the next episode. */
+    val seriesId: String? = null,
 )
+
+/** A part of a title the viewer may want to skip, from the server's media segments. */
+data class Segment(val kind: Kind, val startMs: Long, val endMs: Long) {
+    enum class Kind { INTRO, OUTRO }
+}
 
 /** One page of titles. [more] is true when the server has titles after this page. */
 data class LibraryPage(val items: List<Title>, val more: Boolean)

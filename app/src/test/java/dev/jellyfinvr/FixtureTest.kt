@@ -9,7 +9,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.util.UUID
 
-/** Opt-in only. Use a disposable loopback fixture with one synthetic film. */
+/** Opt-in only. Use a disposable loopback fixture with one synthetic film and two episodes. */
 class FixtureTest {
     @Test fun accountLibraryOriginalStreamAndResume() {
         val port = System.getenv("JVR_FIXTURE_PORT")?.toIntOrNull()
@@ -22,7 +22,12 @@ class FixtureTest {
             val movie = api.list(a, "movies").single { it.name == "Signal" }
             val series = api.list(a, "series").first()
             val season = api.list(a, "children", series.id).first()
-            assertEquals("Episode", api.list(a, "children", season.id).first().type)
+            val episodes = api.list(a, "children", season.id)
+            assertEquals(listOf("Episode", "Episode"), episodes.map { it.type })
+            assertEquals(episodes[1].id, api.nextEpisode(a, episodes[0])?.id)
+            assertNull(api.nextEpisode(a, episodes[1]))
+            // The fixture has no intro or credits markers; the endpoint still has to answer.
+            assertEquals(emptyList<Segment>(), api.segments(a, episodes[0].id))
             assertTrue(api.list(a, "latest").isNotEmpty())
             api.list(a, "next")
             assertTrue(api.list(a, "search", query = "Signal").any { it.id == movie.id })

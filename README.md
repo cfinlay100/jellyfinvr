@@ -23,9 +23,12 @@ Standalone Quest 3 client for Jellyfin. This test build includes a floating libr
 - **More → Screen → Reset controls** restores the default placement. In Passthrough and Void the default clears maximum zoom. **Move controls** lets you start a controls-only drag from anywhere. Offsets last for this session.
 - **A or X** pauses or resumes without opening the controls. The compact bar hides completely after six seconds of idle playback. To show it, press and release either index trigger. The opening trigger press does not select a button.
 - Tap the **speaker** once for a small slider directly below it. Tap the speaker again while the slider is open to choose an audio track. Volume is saved across titles and players and leaves the headset volume unchanged.
-- The centre button toggles playback. The icons beside it skip ten seconds. On the right, select audio, subtitles or the settings gear (**More**). **Close settings** returns to the compact bar. The arrow on the left leaves playback and the down arrow hides the bar. The playback lab opens with settings visible.
+- The centre button toggles playback. The icons beside it skip back and forward. On the right, select audio, subtitles or the settings gear (**More**). **Close settings** returns to the compact bar. The arrow on the left leaves playback and the down arrow hides the bar. The playback lab opens with settings visible.
 - Select anywhere on a **Continue watching** or **Next up** card to resume or play immediately. For details, open **See all** and choose a title.
 - Under **More → Playback**, **Media3** and **mpv** play the original file by default. If playback fails, try the other player. For a library title, **Compatibility** requests HLS with H.264 SDR and stereo AAC up to 1080p. Jellyfin may copy compatible streams. Conversion can be slow, uses the server’s tone mapping, selects default audio and does not request subtitles. Toggle it off to return to the original.
+- When Jellyfin has intro or credits markers for a title (Jellyfin 10.10 media segments), **Skip intro** or **Skip credits** appears on the bar while they play. Credits that run to the end of an episode offer **Next episode** instead.
+- When an episode ends, the bar counts down ten seconds to the next one. Choose **Play now** or **Cancel**. **Back** or **Replay** also stops the countdown. The next episode starts from its own resume point.
+- The skip arrows default to 10 seconds. Under **More → Playback**, tap **Skip back** or **Skip forward** to cycle through 5, 10, 15, 30 and 60 seconds. Both are saved.
 - Drag the timeline to seek. Slower and Faster adjust playback between 0.25× and 3×. Tap the speed to return to 1×.
 - Open **Audio** or **Subtitles** to choose a track by language and format. A check mark shows the current selection. Choose **Off** to hide subtitles. In mpv, adjust subtitle delay in 0.1 or 0.5 second steps and tap the value to reset it. When switching players on the same title, the app tries to match your selection.
 - Under **More → Cinema**, choose **Passthrough**, **Void** or **Cinema**. In Cinema, drag **House lights** to set the auditorium brightness. Release to apply and save it. The movie brightness stays unchanged. The browser always uses passthrough. If the cinema fails to load, the app switches to Void.
@@ -76,7 +79,7 @@ After pressing Stop, run `python3 scripts/measurements.py`. The last 12 playback
 ## Local simulation
 
 - Run `python3 -B -m unittest discover -s scripts` and `./gradlew :app:testDebugUnitTest`. The Android view tests use API 34 and generate sample panels under `app/build/reports/panels`.
-- The real-server test is opt-in. Install Docker and pull the pinned image with `docker pull jellyfin/jellyfin@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771`. Run `python3 scripts/fixture.py` to start a disposable server on loopback, generate a synthetic movie and episode, exercise the client and remove the container.
+- The real-server test is opt-in. Install Docker and pull the pinned image with `docker pull jellyfin/jellyfin@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771`. Run `python3 scripts/fixture.py` to start a disposable server on loopback, generate a synthetic movie and two episodes, exercise the client and remove the container.
 - These tests cannot reproduce tracking, controller input, native video decoding or headset thermals.
 
 ## Distribution

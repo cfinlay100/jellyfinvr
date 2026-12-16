@@ -185,7 +185,7 @@ class JellyfinClientTest {
 
         assertEquals(
             listOf(Title(episodeId, "The Long Night", "Episode", "Snow falls.", "8a2b7c9d1e3f",
-                1_234_567, 3_600_000, false, true, "Kingdoms · S8:E3")),
+                1_234_567, 3_600_000, false, true, "Kingdoms · S8:E3", seriesId = seriesId)),
             titles,
         )
     }
@@ -341,5 +341,59 @@ class JellyfinClientTest {
         client.logout(account)
         server.enqueue(MockResponse().setResponseCode(500))
         assertTrue(failure { client.logout(account) }.contains("HTTP 500"))
+    }
+
+    @Test fun segmentsKeepIntroAndCreditsInOrderAndTolerateOldServers() {
+        server.enqueue(json("""
+            {"Items":[
+              {"Id":"s3","ItemId":"$episodeId","Type":"Outro","StartTicks":33000000000,"EndTicks":36000000000},
+              {"Id":"s1","ItemId":"$episodeId","Type":"Intro","StartTicks":50000000,"EndTicks":900000000},
+              {"Id":"s2","ItemId":"$episodeId","Type":"Commercial","StartTicks":1000000000,"EndTicks":1100000000},
+              {"Id":"s4","ItemId":"$episodeId","Type":"Intro","StartTicks":900000000,"EndTicks":900000000}
+            ],"TotalRecordCount":4,"StartIndex":0}
+        """.trimIndent()))
+        assertEquals(
+            listOf(Segment(Segment.Kind.INTRO, 5_000, 90_000), Segment(Segment.Kind.OUTRO, 3_300_000, 3_600_000)),
+            client.segments(account, episodeId),
+        )
+        val sent = server.takeRequest()
+        assertEquals("/jellyfin/MediaSegments/$episodeId", sent.requestUrl!!.encodedPath)
+        assertEquals(listOf("Intro", "Outro"), sent.requestUrl!!.queryParameterValues("includeSegmentTypes"))
+        assertTrue(sent.authorization().endsWith("Token=\"$token\""))
+
+        // Before Jellyfin 10.10 there is no segments endpoint.
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertEquals(emptyList<Segment>(), client.segments(account, episodeId))
+        server.enqueue(MockResponse().setResponseCode(401))
+        assertEquals(JellyfinClient.SESSION_EXPIRED, failure { client.segments(account, episodeId) })
+    }
+
+    @Test fun nextEpisodeFollowsTheSeriesOrder() {
+        val following = episode.replace(episodeId, "b1b2c3d4e5f60718293a4b5c6d7e8f90")
+            .replace("The Long Night", "The Bells").replace("\"IndexNumber\":3", "\"IndexNumber\":4")
+        // The episode as the library listed it.
+        server.enqueue(page(episode))
+        val listed = client.list(account, "resume").single()
+        server.takeRequest()
+        assertEquals(seriesId, listed.seriesId)
+
+        server.enqueue(page(episode, following))
+        val next = client.nextEpisode(account, listed)!!
+        assertEquals("The Bells", next.name)
+        assertEquals("Kingdoms · S8:E4", next.subtitle)
+        val sent = server.takeRequest()
+        assertEquals("/jellyfin/Shows/$seriesId/Episodes", sent.requestUrl!!.encodedPath)
+        assertEquals(episodeId, sent.query("startItemId"))
+        assertEquals(userId, sent.query("userId"))
+
+        // The last episode, or a server that ignored the start, has no next.
+        server.enqueue(page(episode))
+        assertNull(client.nextEpisode(account, listed))
+        server.enqueue(page(following, episode))
+        assertNull(client.nextEpisode(account, listed))
+        // Films never ask.
+        assertNull(client.nextEpisode(account, listed.copy(type = "Movie")))
+        assertNull(client.nextEpisode(account, listed.copy(seriesId = null)))
+        assertEquals(4, server.requestCount)
     }
 }

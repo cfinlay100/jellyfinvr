@@ -2,6 +2,8 @@ package dev.jellyfinvr
 
 import android.app.Activity
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.Surface
 import android.view.View
@@ -39,6 +41,38 @@ class PlaybackController(private val activity: Activity) {
         if (useMpv) MpvEngine(activity, status, released) else Media3Engine(activity, status, captions)
     }
 
+    /**
+     * Intro and credits markers and the following episode for a library title. Called off the
+     * main thread; failures leave playback without the extras.
+     */
+    internal var extras: (Account, Title) -> Extras = { account, title ->
+        val client = JellyfinClient(account.server, account.deviceId)
+        Extras(
+            runCatching { client.segments(account, title.id) }.getOrDefault(emptyList()),
+            runCatching { client.nextEpisode(account, title) }.getOrNull(),
+        )
+    }
+
+    internal data class Extras(val segments: List<Segment>, val next: Title?)
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var extrasFor: String? = null
+    private var titleExtras = Extras(emptyList(), null)
+    private var shownSegment: Segment? = null
+    /** Seconds left before the next episode starts, or null when no countdown is running. */
+    private var countdown: Int? = null
+    /** Set by [pause] until the viewer plays again, so a late lookup can't begin a countdown. */
+    private var autoplayHeld = false
+    private val tick = object : Runnable {
+        override fun run() {
+            val left = countdown ?: return
+            if (left <= 1) playNext() else {
+                countdown = left - 1
+                showPrompt()
+                handler.postDelayed(this, 1000)
+            }
+        }
+    }
     private var reporter: ProgressReporter? = null
     private var engine: Engine? = null
     private var stream: Closeable? = null
@@ -58,6 +92,7 @@ class PlaybackController(private val activity: Activity) {
     private var ended = false
     private var failureShown = false
     private var lastPositionMs = 0L
+    private var lastDurationMs = 0L
     /** Lab clips start from the beginning, except when scrubbing a finished clip. */
     private var labStartMs = 0L
     private var built = false
@@ -92,6 +127,11 @@ class PlaybackController(private val activity: Activity) {
     /** One-tap track choosers on the compact bar; settings has its own labelled pair. */
     private lateinit var quickAudio: Button
     private lateinit var quickSubtitles: Button
+    /** Skip intro or credits, or the up-next countdown after an episode. */
+    private lateinit var prompt: LinearLayout
+    private lateinit var promptText: TextView
+    private lateinit var promptAction: Button
+    private lateinit var promptCancel: Button
     private var remote = false
     /** Tracks the current engine last reported; empty until it has loaded a source. */
     private var tracks = TrackList()
@@ -104,6 +144,12 @@ class PlaybackController(private val activity: Activity) {
     private var subtitleDelayMs = 0L
     private var trackSource: String? = null
     private val chooser = TrackChooser(activity, ::pickTrack, ::shiftSubtitles, ::closeChooser)
+    private val skips = SkipStore(activity)
+    private lateinit var rewindButton: Button
+    private lateinit var forwardButton: Button
+    private lateinit var skipRow: LinearLayout
+    private lateinit var skipBackButton: Button
+    private lateinit var skipForwardButton: Button
     private val volumeStore = VolumeStore(activity)
     /** Player-local volume; every engine gets it before its first sound. */
     private var volume = volumeStore.load()
@@ -176,6 +222,23 @@ class PlaybackController(private val activity: Activity) {
                     setPadding(dp(8), 0, dp(8), dp(2))
                 }
                 addView(heading)
+                prompt = row {
+                    promptText = TextView(activity).apply {
+                        setTextColor(DeckStyle.TEXT)
+                        textSize = 21f
+                        typeface = DeckStyle.MEDIUM
+                        maxLines = 2
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        setPadding(dp(8), 0, dp(8), 0)
+                    }
+                    addView(promptText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f))
+                    promptAction = button("Skip intro", 1f) { promptActed() }
+                    promptAction.backgroundTintList = DeckStyle.accentTint()
+                    promptAction.setTextColor(DeckStyle.INK)
+                    promptCancel = button("Cancel", 0.8f) { cancelCountdown() }
+                    visibility = View.GONE
+                    setPadding(0, 0, 0, dp(6))
+                }
                 sources = row {
                     inputs = LinearLayout(activity).apply {
                         clipButton = button("Demo") {
@@ -217,7 +280,7 @@ class PlaybackController(private val activity: Activity) {
                             onHide()
                         }
                     }
-                    icon(Glyph.REWIND, SKIP_DP, 42) { skip(-10) }
+                    rewindButton = icon(Glyph.REWIND, SKIP_DP, 42) { skip(-skips.back) }
                     playButton = glyphButton(activity, Glyph.PLAY, dp(48), DeckStyle.INK, DeckStyle.INK, dp(6)).apply {
                         backgroundTintList = DeckStyle.accentTint()
                         setOnClickListener { togglePlay() }
@@ -225,7 +288,7 @@ class PlaybackController(private val activity: Activity) {
                     addView(playButton, LinearLayout.LayoutParams(dp(PLAY_DP), dp(PLAY_DP)).apply {
                         setMargins(dp(14), 0, dp(14), 0)
                     })
-                    icon(Glyph.FORWARD, SKIP_DP, 42) { skip(10) }
+                    forwardButton = icon(Glyph.FORWARD, SKIP_DP, 42) { skip(skips.forward) }
                     cluster(Gravity.END) {
                         quickAudio = icon(Glyph.AUDIO) { speaker() }
                         quickSubtitles = icon(Glyph.SUBTITLES) { quickChooser(TrackKind.SUBTITLE) }
@@ -248,6 +311,18 @@ class PlaybackController(private val activity: Activity) {
                     button("Stop") { stop() }
                 }
                 options.setPadding(0, dp(6), 0, 0)
+                skipRow = row {
+                    skipBackButton = button("") {
+                        skips.back = SkipIntervals.next(skips.back)
+                        showSkips()
+                    }
+                    skipForwardButton = button("") {
+                        skips.forward = SkipIntervals.next(skips.forward)
+                        showSkips()
+                    }
+                }
+                skipRow.setPadding(0, dp(6), 0, 0)
+                showSkips()
                 addView(chooser)
                 addView(notice)
                 addView(status)
@@ -267,6 +342,7 @@ class PlaybackController(private val activity: Activity) {
         for (quick in listOf(more, quickAudio, quickSubtitles)) quick.visibility = if (enabled) View.VISIBLE else View.GONE
         sources.visibility = if (enabled) View.GONE else View.VISIBLE
         options.visibility = sources.visibility
+        skipRow.visibility = sources.visibility
         status.visibility = if (enabled || chooser.state != null) View.GONE else View.VISIBLE
         if (enabled) panel.scrollTo(0, 0)
     }
@@ -278,13 +354,98 @@ class PlaybackController(private val activity: Activity) {
         compat = false
         inputs.visibility = View.GONE
         heading.text = title.name
+        loadExtras(account, title)
         start(mpvPreferred)
+    }
+
+    private fun loadExtras(account: Account, title: Title) {
+        if (extrasFor == title.id) return
+        extrasFor = title.id
+        titleExtras = Extras(emptyList(), null)
+        val provider = extras
+        thread(name = "title-extras", isDaemon = true) {
+            val found = try {
+                provider(account, title)
+            } catch (_: Exception) {
+                null
+            }
+            activity.runOnUiThread {
+                if (found != null && !closed && extrasFor == title.id && selection?.title?.id == title.id) {
+                    titleExtras = found
+                    // A title can end before its extras arrive.
+                    if (ended) offerNext() else showPrompt()
+                }
+            }
+        }
+    }
+
+    /** The next episode starts from its own resume point; a fresh one from the beginning. */
+    private fun playNext() {
+        val item = selection ?: return
+        val next = titleExtras.next ?: return
+        cancelCountdown()
+        openTitle(item.account, next, resume = true)
+    }
+
+    private fun offerNext() {
+        if (autoplayHeld || countdown != null || titleExtras.next == null || selection == null) return
+        countdown = UpNext.COUNTDOWN_S
+        handler.postDelayed(tick, 1000)
+        showPrompt()
+    }
+
+    private fun cancelCountdown() {
+        handler.removeCallbacks(tick)
+        if (countdown == null) return
+        countdown = null
+        showPrompt()
+    }
+
+    private fun promptActed() {
+        if (countdown != null) {
+            playNext()
+            return
+        }
+        val segment = shownSegment ?: return
+        val duration = PlaybackUi.duration(lastDurationMs, selection?.title?.durationMs ?: 0, compat)
+        if (UpNext.skipsToEnd(segment, duration) && titleExtras.next != null) playNext()
+        else scrub(segment.endMs)
+    }
+
+    /** Shows the countdown, the skip for the current segment, or nothing. */
+    private fun showPrompt() {
+        if (!built) return
+        val left = countdown
+        val next = titleExtras.next
+        if (left != null && next != null) {
+            promptText.text = UpNext.countdownLabel(next, left)
+            promptText.visibility = View.VISIBLE
+            promptAction.text = "Play now"
+            promptCancel.visibility = View.VISIBLE
+            prompt.visibility = View.VISIBLE
+            return
+        }
+        // The skip keeps the right-hand slot; the text's space stays empty.
+        promptCancel.visibility = View.GONE
+        promptText.visibility = View.INVISIBLE
+        val segment = if (ended || selection == null) null else UpNext.active(titleExtras.segments, lastPositionMs)
+        if (segment != null && segment != shownSegment) onAttention()
+        shownSegment = segment
+        if (segment == null) {
+            prompt.visibility = View.GONE
+            return
+        }
+        val duration = PlaybackUi.duration(lastDurationMs, selection?.title?.durationMs ?: 0, compat)
+        promptAction.text = UpNext.skipLabel(segment, duration, next != null)
+        prompt.visibility = View.VISIBLE
     }
 
     fun lab(demo: Boolean) {
         controls()
         stop()
         selection = null
+        extrasFor = null
+        titleExtras = Extras(emptyList(), null)
         compat = false
         labStartMs = 0
         inputs.visibility = View.VISIBLE
@@ -302,6 +463,8 @@ class PlaybackController(private val activity: Activity) {
     fun back() {
         stop()
         selection = null
+        extrasFor = null
+        titleExtras = Extras(emptyList(), null)
         compat = false
         showNotice(null)
         if (built) closeChooser()
@@ -322,9 +485,12 @@ class PlaybackController(private val activity: Activity) {
         stop()
         if (closed) return
         mpvPreferred = useMpv
+        autoplayHeld = false
         failureShown = false
         showNotice(null)
         val item = selection
+        lastPositionMs = item?.startMs ?: labStartMs
+        lastDurationMs = 0
         if (built) {
             refreshButtons()
             timeline.update(item?.startMs ?: labStartMs, item?.title?.durationMs ?: 0)
@@ -468,7 +634,9 @@ class PlaybackController(private val activity: Activity) {
 
     private fun showTime(positionMs: Long, durationMs: Long, paused: Boolean) {
         lastPositionMs = positionMs
+        lastDurationMs = durationMs
         timeline.update(positionMs, PlaybackUi.duration(durationMs, selection?.title?.durationMs ?: 0, compat))
+        if (titleExtras.segments.isNotEmpty() || shownSegment != null) showPrompt()
         running = !paused && !ended && !failureShown
         if (!ended && !failureShown) playButton.show(if (paused) Glyph.PLAY else Glyph.PAUSE)
     }
@@ -479,6 +647,8 @@ class PlaybackController(private val activity: Activity) {
         releaseStream()
         ended = true
         playButton.show(Glyph.REPLAY)
+        showPrompt()
+        offerNext()
     }
 
     private fun failed(reason: PlaybackFailure, useMpv: Boolean) {
@@ -497,6 +667,8 @@ class PlaybackController(private val activity: Activity) {
     }
 
     private fun togglePlay() {
+        // The viewer is back and chose to play, so autoplay may follow this title again.
+        autoplayHeld = false
         when {
             ended -> restart(0)
             engine != null -> engine?.toggle()
@@ -529,6 +701,15 @@ class PlaybackController(private val activity: Activity) {
         stop()
         if (selection != null) selection = selection?.copy(startMs = positionMs) else labStartMs = positionMs
         start(mpvPreferred)
+    }
+
+    private fun showSkips() {
+        val back = skips.back
+        val forward = skips.forward
+        rewindButton.showSkip(back)
+        forwardButton.showSkip(forward)
+        skipBackButton.text = "Skip back $back s"
+        skipForwardButton.text = "Skip forward $forward s"
     }
 
     private fun changeSpeed(value: Float) {
@@ -675,6 +856,10 @@ class PlaybackController(private val activity: Activity) {
         val resume = if (ended) 0L else reporter?.currentMs()
         resume?.let { position -> selection = selection?.copy(startMs = position) }
         ended = false
+        handler.removeCallbacks(tick)
+        countdown = null
+        shownSegment = null
+        if (built) prompt.visibility = View.GONE
         reporter = null
         engine?.close()
         engine = null
@@ -697,7 +882,15 @@ class PlaybackController(private val activity: Activity) {
         thread(name = "stream-close", isDaemon = true) { runCatching { closeable.close() } }
     }
 
-    fun pause() = activity.runOnUiThread { engine?.pause() }
+    /**
+     * Focus moved away, for example to the system menu. Pauses the film and stops any up-next
+     * countdown, so nothing starts playing while the viewer is elsewhere.
+     */
+    fun pause() = activity.runOnUiThread {
+        engine?.pause()
+        autoplayHeld = true
+        cancelCountdown()
+    }
     fun close() = activity.runOnUiThread {
         closed = true
         stop()
@@ -709,6 +902,34 @@ class PlaybackController(private val activity: Activity) {
         const val ICON_DP = 84
         const val SKIP_DP = 92
         const val PLAY_DP = 112
+    }
+}
+
+/** Intro and credits skipping and next-episode autoplay. */
+internal object UpNext {
+    const val COUNTDOWN_S = 10
+    private val EPISODE = Regex("(S\\d+:)?E\\d+$")
+    /** The skip is withdrawn this close to a segment's end, where it would barely move. */
+    private const val MIN_SKIP_MS = 2_000L
+    /** Credits that run to within this of the end lead straight to the next episode. */
+    private const val END_SLACK_MS = 5_000L
+
+    fun active(segments: List<Segment>, positionMs: Long): Segment? =
+        segments.firstOrNull { positionMs >= it.startMs && positionMs < it.endMs - MIN_SKIP_MS }
+
+    fun skipsToEnd(segment: Segment, durationMs: Long): Boolean =
+        segment.kind == Segment.Kind.OUTRO && durationMs > 0 && segment.endMs >= durationMs - END_SLACK_MS
+
+    fun skipLabel(segment: Segment, durationMs: Long, hasNext: Boolean): String = when {
+        segment.kind == Segment.Kind.INTRO -> "Skip intro"
+        hasNext && skipsToEnd(segment, durationMs) -> "Next episode"
+        else -> "Skip credits"
+    }
+
+    fun countdownLabel(next: Title, seconds: Int): String {
+        val number = EPISODE.find(next.subtitle)?.value
+        val name = listOfNotNull(number, next.name.takeIf { it.isNotBlank() }).joinToString(" · ")
+        return "Up next: $name\nStarting in $seconds s"
     }
 }
 

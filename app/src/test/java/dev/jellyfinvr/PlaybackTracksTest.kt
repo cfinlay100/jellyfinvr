@@ -43,7 +43,8 @@ class PlaybackTracksTest {
         override fun playFrom(uri: Uri, surface: Surface, startMs: Long, reporter: ProgressReporter?) { events += "play" }
         override fun setVolume(percent: Int) { events += "volume $percent" }
         override fun toggle() { toggles++ }
-        override fun seekBy(seconds: Int) = Unit
+        val skips = mutableListOf<Int>()
+        override fun seekBy(seconds: Int) { skips += seconds }
         override fun seekTo(positionMs: Long) = Unit
         override fun setSpeed(speed: Float) = Unit
         override fun selectTrack(kind: TrackKind, id: String?) { selections += kind to id }
@@ -266,5 +267,31 @@ class PlaybackTracksTest {
         lowerVolume(25)
         assertTrue("Muted" in shown())
         assertEquals(0, VolumeStore(activity).load())
+    }
+
+    @Test fun skipIntervalsAreChosenInSettingsAndRemembered() {
+        controller.lab(demo = false)
+        tap("mpv")
+        tap("Skip back 10 s")
+        tap("Skip back 15 s")
+        tap("Skip forward 10 s")
+        repeat(3) { tap(buttons().single { it.text.startsWith("Skip forward") }.text.toString()) }
+        assertTrue(buttons().any { it.text.toString() == "Skip back 30 s" })
+        // 10 → 15 → 30 → 60 → 5, wrapping round.
+        assertTrue(buttons().any { it.text.toString() == "Skip forward 5 s" })
+
+        controller.compact(true)
+        icon("−30 s").performClick()
+        icon("+5 s").performClick()
+        idle()
+        assertEquals(listOf(-30, 5), engines.single().skips)
+
+        // A new session starts with the same arrows.
+        val next = PlaybackController(activity)
+        val labels = (next.controls() as ViewGroup).let { views(it) }.filterIsInstance<Button>()
+            .mapNotNull { it.contentDescription?.toString() }
+        assertTrue("−30 s" in labels && "+5 s" in labels)
+        next.close()
+        idle()
     }
 }

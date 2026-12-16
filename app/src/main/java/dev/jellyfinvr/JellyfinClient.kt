@@ -205,6 +205,53 @@ class JellyfinClient(server: String, val deviceId: String) {
         }
     }
 
+    /**
+     * The intro and credits of item [id], in start order. Servers older than Jellyfin 10.10 have
+     * no media segments and return an empty list.
+     */
+    fun segments(account: Account, id: String): List<Segment> {
+        val url = url("MediaSegments", itemId(id)).newBuilder()
+            .addQueryParameter("includeSegmentTypes", "Intro")
+            .addQueryParameter("includeSegmentTypes", "Outro")
+            .build()
+        val (code, body) = send(get(url), account, MAX_JSON_BYTES)
+        if (body == null) {
+            if (code == 404) return emptyList()
+            throw failure(code, account)
+        }
+        val items = parse(body, JSONObject::class.java).optJSONArray("Items") ?: throw unexpected()
+        return (0 until items.length()).mapNotNull { index ->
+            val json = items.optJSONObject(index) ?: return@mapNotNull null
+            val kind = when (json.string("Type")) {
+                "Intro" -> Segment.Kind.INTRO
+                "Outro" -> Segment.Kind.OUTRO
+                else -> return@mapNotNull null
+            }
+            val start = (json.long("StartTicks") ?: return@mapNotNull null) / TICKS_PER_MS
+            val end = (json.long("EndTicks") ?: return@mapNotNull null) / TICKS_PER_MS
+            if (start < 0 || end <= start) null else Segment(kind, start, end)
+        }.sortedBy { it.startMs }
+    }
+
+    /** The episode after [episode] in its series, or null for the last one or a non-episode. */
+    fun nextEpisode(account: Account, episode: Title): Title? {
+        if (episode.type != "Episode") return null
+        val series = episode.seriesId ?: return null
+        val url = items(account, "Shows", itemId(series), "Episodes")
+            .addQueryParameter("startItemId", itemId(episode.id))
+            .addQueryParameter("limit", "2")
+            .build()
+        val items = parse(call(get(url), account), JSONObject::class.java).optJSONArray("Items") ?: throw unexpected()
+        val titles = try {
+            (0 until items.length()).map { title(items.getJSONObject(it)) }
+        } catch (e: JSONException) {
+            throw unexpected(e)
+        }
+        // The list starts at the current episode; anything else means the server ignored startItemId.
+        if (titles.firstOrNull()?.id != episode.id) return null
+        return titles.getOrNull(1)
+    }
+
     fun favorite(account: Account, id: String, value: Boolean) =
         mark(account, "UserFavoriteItems", id, value)
 
@@ -405,6 +452,7 @@ class JellyfinClient(server: String, val deviceId: String) {
                 subtitle = subtitle(json, type),
                 posterId = poster?.first,
                 posterTag = poster?.second,
+                seriesId = json.string("SeriesId")?.takeIf { it.matches(ID) },
             )
         }
 

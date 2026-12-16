@@ -64,6 +64,13 @@ internal class GlyphDrawable(
             field = value
             invalidateSelf()
         }
+    /** The interval shown inside the skip arrows. */
+    var seconds = 10
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidateSelf()
+        }
     private var color = idle
     private val path = Path()
     private val arc = RectF(4f, 4f, 20f, 20f)
@@ -169,7 +176,7 @@ internal class GlyphDrawable(
             // Drawn at device scale so the numerals keep crisp hinting.
             digits.textSize = 7.2f * unit
             val baseline = top + 12.4f * unit - (digits.ascent() + digits.descent()) / 2
-            canvas.drawText("10", left + 12f * unit, baseline, digits)
+            canvas.drawText(seconds.toString(), left + 12f * unit, baseline, digits)
         }
     }
 
@@ -242,6 +249,13 @@ internal fun glyphButton(context: Context, glyph: Glyph, iconPx: Int, iconColor:
 internal fun Button.show(glyph: Glyph) {
     (foreground as? GlyphDrawable)?.glyph = glyph
     contentDescription = glyph.label
+}
+
+/** Sets the interval on a skip arrow and announces it, such as "−30 s". */
+internal fun Button.showSkip(seconds: Int) {
+    val drawable = foreground as? GlyphDrawable ?: return
+    drawable.seconds = seconds
+    contentDescription = (if (drawable.glyph == Glyph.REWIND) "−" else "+") + "$seconds s"
 }
 
 internal val Button.glyph: Glyph? get() = (foreground as? GlyphDrawable)?.glyph
