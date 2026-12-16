@@ -15,13 +15,13 @@ class PanelMotionTest {
             val gap = max.controlsPlacement(false).pitch + layout.elevation
             for (direction in listOf(1, -1)) {
                 repeat(30) {
-                    motion.zoom(layout, direction)
+                    motion.zoomBy(layout, direction * .05f)
                     val current = motion.layout(layout, FLOATING)
                     assertEquals(gap, motion.controls(current, FLOATING).pitch, .001f)
                 }
                 assertEquals(if (direction > 0) 1.5f else .6f, motion.layout(layout, FLOATING).size)
             }
-            motion.zoom(layout, 0)
+            motion.resetZoom()
             assertEquals(1f, motion.layout(layout, FLOATING).size)
             assertEquals(layout, motion.layout(layout, CINEMA))
             motion.clearZoom()
@@ -36,10 +36,11 @@ class PanelMotionTest {
         assertEquals(Aim(12f, original.pitch - 10f), offset)
         assertEquals(Aim(), motion.picture(base, FLOATING))
         motion.move(base, FLOATING, false, Aim(70f, -35f))
-        motion.zoom(base, 1)
+        motion.zoomBy(base, .05f)
         assertEquals(Aim(70f, -35f), motion.picture(base, FLOATING))
         assertEquals(offset, motion.controls(motion.layout(base, FLOATING), FLOATING))
         motion.centre(FLOATING)
+        assertEquals(.85f, motion.layout(base, FLOATING).size, .001f)
         assertEquals(offset, motion.controls(base, FLOATING))
         motion.resetControls(FLOATING)
         assertEquals(original, motion.controls(base, FLOATING))

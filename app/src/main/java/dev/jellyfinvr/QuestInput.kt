@@ -12,82 +12,84 @@ import com.meta.spatial.toolkit.ControllerType
 import com.meta.spatial.toolkit.getAbsoluteTransform
 
 internal enum class PanelAction {
-    TOGGLE_PLAY, REVEAL, CENTRE, SELECT, UP, DOWN, LEFT, RIGHT, ZOOM_IN, ZOOM_OUT, RESET_SIZE
+    TOGGLE_PLAY, REVEAL, CENTRE, SELECT, UP, DOWN, LEFT, RIGHT, BACK
 }
 
-/** Press immediately, then repeat at a steady rate independent of headset refresh. */
-internal class StickRepeat {
-    private var held: PanelAction? = null
-    private var repeatAt = 0L
-    private var blocked = false
+/** Integrate an accelerating zoom rate per frame. Stop immediately on release or reversal. */
+internal class SmoothZoom {
+    private var previous = 0L
+    private var since = 0L
+    private var sign = 0
 
-    fun blockUntilNeutral() {
-        held = null
-        blocked = true
-    }
-
-    fun step(mode: PanelMode, direction: PanelAction?, now: Long): PanelAction? {
-        if (direction == null) blocked = false
-        if (blocked) return null
-        val action = when (mode) {
-            PanelMode.LIBRARY -> direction
-            PanelMode.CINEMA -> null
-            PanelMode.FLOATING -> when (direction) {
-                PanelAction.UP -> PanelAction.ZOOM_IN
-                PanelAction.DOWN -> PanelAction.ZOOM_OUT
-                else -> null
-            }
+    fun step(direction: PanelAction?, now: Long): Float {
+        val next = when (direction) {
+            PanelAction.UP -> 1
+            PanelAction.DOWN -> -1
+            else -> 0
         }
-        val fresh = held != action
-        held = action
-        if (action == null || (!fresh && now < repeatAt)) return null
-        repeatAt = now + if (fresh) 340L else 110L
-        return action
+        val elapsed = (now - previous).coerceIn(0L, 32L)
+        previous = now
+        if (next != sign) {
+            sign = next
+            since = now
+        }
+        val ramp = ((now - since) / 200f).coerceIn(0f, 1f)
+        return sign * elapsed * (.10f + .35f * ramp) / 1000f
     }
 }
 
 /** Wait for trigger release so the opening press cannot accidentally click the restored bar. */
 internal class PanelShortcuts {
     private var waitingForRelease = false
-    private val stick = StickRepeat()
-    private var resetAt: Long? = null
+    private var blocked = false
+    private var held: PanelAction? = null
+    private var repeatAt = 0L
+    private val zoom = SmoothZoom()
+    var zoomDelta = 0f
+        private set
 
     fun handle(
-        mode: PanelMode, hidden: Boolean, togglePressed: Boolean, revealPressed: Boolean,
+        mode: PanelMode, hidden: Boolean, togglePressed: Boolean, backPressed: Boolean,
         pointerPressed: Boolean, pointerHeld: Boolean, stickClicked: Boolean,
-        direction: PanelAction?, now: Long, stickHeld: Boolean = stickClicked,
+        direction: PanelAction?, now: Long,
     ): PanelAction? {
         val library = mode == PanelMode.LIBRARY
+        zoomDelta = 0f
         if (library || !hidden) waitingForRelease = false
-        // A squeeze on the stick while steering must never activate a card or reset zoom.
-        if (mode != PanelMode.FLOATING || direction != null || !stickHeld || togglePressed) {
-            resetAt = null
-        } else if (stickClicked && resetAt == null) {
-            resetAt = now + 600L
-        } else if (now >= (resetAt ?: Long.MAX_VALUE)) {
-            resetAt = null
-            return PanelAction.RESET_SIZE
+        // A hard push during zoom or navigation can also depress the stick.
+        val centre = stickClicked && direction == null
+        if (backPressed || togglePressed || centre) {
+            reset()
+            return when {
+                backPressed -> PanelAction.BACK
+                togglePressed -> if (library) PanelAction.SELECT else PanelAction.TOGGLE_PLAY
+                else -> PanelAction.CENTRE
+            }
         }
-        if (togglePressed) {
-            waitingForRelease = false
-            stick.blockUntilNeutral()
-            return if (library) PanelAction.SELECT else PanelAction.TOGGLE_PLAY
-        }
-        if (revealPressed && (library || !hidden)) return PanelAction.CENTRE
         if (!library && hidden) {
-            if (revealPressed || pointerPressed) waitingForRelease = true
+            if (pointerPressed) waitingForRelease = true
             if (waitingForRelease && !pointerHeld) {
                 waitingForRelease = false
                 return PanelAction.REVEAL
             }
         }
-        return stick.step(mode, direction, now)
+        if (direction == null) blocked = false
+        if (blocked) return null
+        if (mode == PanelMode.FLOATING) zoomDelta = zoom.step(direction, now)
+        if (!library) return null
+        val fresh = held != direction
+        held = direction
+        if (direction == null || (!fresh && now < repeatAt)) return null
+        repeatAt = now + if (fresh) 340L else 110L
+        return direction
     }
 
     fun reset() {
-        resetAt = null
+        zoom.step(null, 0L)
+        zoomDelta = 0f
         waitingForRelease = false
-        stick.blockUntilNeutral()
+        held = null
+        blocked = true
     }
 }
 
@@ -118,6 +120,7 @@ internal class QuestInput(
     private val focused: () -> Boolean,
     private val mode: () -> PanelMode,
     private val hidden: () -> Boolean,
+    private val zoomBy: (Float) -> Unit,
     private val action: (PanelAction) -> Unit,
     private val grab: (Boolean, Boolean) -> Unit,
     private val grabFrame: (Pose) -> Quaternion?,
@@ -126,7 +129,7 @@ internal class QuestInput(
     private val shortcuts = PanelShortcuts()
     private val controllers = Query.where { has(Controller.id) }
     private val toggle = ButtonBits.ButtonA or ButtonBits.ButtonX
-    private val reveal = ButtonBits.ButtonB or ButtonBits.ButtonY
+    private val back = ButtonBits.ButtonB or ButtonBits.ButtonY
     private val stickClick = ButtonBits.ButtonThumbLClick or ButtonBits.ButtonThumbRClick
     private val trigger = ButtonBits.ButtonTriggerL or ButtonBits.ButtonTriggerR
     private val squeeze = ButtonBits.ButtonSqueezeL or ButtonBits.ButtonSqueezeR
@@ -183,7 +186,7 @@ internal class QuestInput(
                     drag.sample(Aim.fromPoint(point.x, point.y, point.z))?.let(move)
                 }
             }
-            val click = if (physical) trigger else trigger or toggle or reveal
+            val click = if (physical) trigger else trigger or toggle or back
             pointerHeld = pointerHeld || (state and click != 0)
             pointerPressed = pointerPressed || (edge and click != 0)
         }
@@ -195,9 +198,9 @@ internal class QuestInput(
             buttons and right != 0 -> PanelAction.RIGHT
             else -> null
         }
-        shortcuts.handle(current, hidden(), pressed and toggle != 0, pressed and reveal != 0,
-            pointerPressed, pointerHeld, pressed and stickClick != 0, direction, SystemClock.uptimeMillis(),
-            buttons and stickClick != 0)
+        shortcuts.handle(current, hidden(), pressed and toggle != 0, pressed and back != 0,
+            pointerPressed, pointerHeld, pressed and stickClick != 0, direction, SystemClock.uptimeMillis())
             ?.let(action)
+        if (shortcuts.zoomDelta != 0f) zoomBy(shortcuts.zoomDelta)
     }
 }

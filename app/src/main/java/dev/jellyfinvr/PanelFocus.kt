@@ -195,8 +195,7 @@ internal class PanelFocus(
    * Picks the nearest target in a direction, in the manner of Android's FocusFinder. Targets hidden
    * in a scrolling area are reachable only from inside that area, so a stick press never jumps to a
    * card scrolled out of sight in another row. Up and down stay within the same part of the panel
-   * (a side menu or the content beside it). Down from a card enters its own buttons; up from them
-   * returns to the card.
+   * (a side menu or the content beside it).
    */
   private fun pick(from: Target, all: List<Target>, direction: Int): Target? {
     val source = from.rect
@@ -206,12 +205,6 @@ internal class PanelFocus(
     val reachable = all.filter { target ->
       target.scrollers.all { (scroller, viewport) -> scroller in home || Rect.intersects(viewport, target.rect) } &&
           (!vertical || region(target.view) === area)
-    }
-    when (direction) {
-      KeyEvent.KEYCODE_DPAD_DOWN -> reachable.filter { isInside(it.view, from.view) }
-          .minWithOrNull(compareBy<Target> { it.rect.top }.thenBy { it.rect.left })?.let { return it }
-      KeyEvent.KEYCODE_DPAD_UP -> reachable.filter { isInside(from.view, it.view) }
-          .maxByOrNull { depth(it.view) }?.let { return it }
     }
     var best: Target? = null
     for (target in reachable) {
@@ -239,13 +232,6 @@ internal class PanelFocus(
       parent = parent.parent
     }
     return false
-  }
-
-  private fun depth(view: View): Int {
-    var count = 0
-    var parent = view.parent
-    while (parent is View) { count++; parent = parent.parent }
-    return count
   }
 
   private fun isCandidate(src: Rect, dest: Rect, direction: Int) = when (direction) {

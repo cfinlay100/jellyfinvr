@@ -341,13 +341,17 @@ class LibraryPanel(
     load()
   }
 
-  private fun goBack() {
-    if (mutationBusy) return
+  fun goBack() {
+    if (closed || mutationBusy) return
+    if (search.hasFocus()) {
+      hideKeyboard()
+      return
+    }
     if (selected != null) closeDetails()
     else if (history.isNotEmpty()) {
       location = history.removeLast()
       load()
-    }
+    } else if (location.section != "home") navigate("home", "Home")
   }
 
   private fun openChildren(title: Title) {
@@ -606,14 +610,22 @@ class LibraryPanel(
     container.addView(space(18))
   }
 
-  /** Keep the title as the details target, with a separate play action for the headset. */
+  /** The whole watch card is one target for both pointing and stick navigation. */
   private fun watchCard(title: Title): View {
+    val resume = title.resumeMs > 0
+    val container = CONTAINERS.any { title.type.equals(it, true) }
+    val action = if (container) "Browse" else if (resume) "Resume" else "Play"
     val card = row().apply {
       background = interactive(surface)
       setPadding(dp(10), dp(10), dp(18), dp(10))
       isFocusable = true
       tag = "title:${title.id}"
-      setOnClickListener { showDetails(title) }
+      contentDescription = "$action ${title.name}"
+      setOnClickListener {
+        if (!mutationBusy) {
+          if (container) openChildren(title) else onPlay(title, resume)
+        }
+      }
     }
     val (art, image, placeholder) = artwork(title, 10, compact = true)
     card.addView(art, linear(96, 144))
@@ -628,7 +640,6 @@ class LibraryPanel(
       maxLines = 1
       ellipsize = TextUtils.TruncateAt.END
     }, linear(-1, 25))
-    val resume = title.resumeMs > 0
     if (resume && title.durationMs > 0) {
       val progress = row().apply { setBackgroundColor(raised) }
       val fraction = (title.resumeMs.toDouble() / title.durationMs).coerceIn(.01, 1.0).toFloat()
@@ -638,13 +649,10 @@ class LibraryPanel(
     }
     val actions = row()
     info.addView(actions, linear(-1, 52).apply { topMargin = dp(12) })
-    val container = CONTAINERS.any { title.type.equals(it, true) }
-    val action = if (container) "Browse" else if (resume) "Resume" else "Play"
-    actions.addView(button(action, true) {
-      if (!mutationBusy) {
-        if (container) openChildren(title) else onPlay(title, resume)
-      }
-    }.apply { tag = "play:${title.id}" }, linear(132, 50))
+    actions.addView(label(action, 16, midnight, true).apply {
+      gravity = Gravity.CENTER
+      background = shape(aqua, 12)
+    }, linear(132, 50))
     val remaining = title.durationMs - title.resumeMs
     val caption = when {
       resume && remaining > 0 -> duration(remaining) + " left"

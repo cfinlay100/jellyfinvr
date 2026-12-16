@@ -81,6 +81,21 @@ class PlayerDeckTest {
         assertTrue(views(deck).filterIsInstance<TextView>().any { it.isShown && it.text.startsWith("Start playback to choose an audio") })
     }
 
+    @Test fun backDismissesTheTopmostLayerBeforeLeavingPlayback() {
+        tap("Audio")
+        deck.goBack()
+        assertNull(slider())
+        tap("Subtitles")
+        deck.goBack()
+        assertTrue(visible().none { it.text == "Done" })
+        assertTrue(visible().any { it.text == "Close settings" })
+        deck.goBack()
+        assertFalse(left)
+        assertTrue(visible().any { it.label() == "More" })
+        deck.goBack()
+        assertTrue(left)
+    }
+
     @Test fun labExposesSourceControlsRightAway() {
         deck.open(true)
         assertTrue(visible().any { it.text == "mpv" })

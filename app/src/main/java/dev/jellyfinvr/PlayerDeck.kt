@@ -103,6 +103,15 @@ internal class PlayerDeck(
         select(if (lab) 0 else null)
     }
 
+    fun goBack() {
+        if (!active) return
+        when {
+            playback.dismissPopup() -> schedule()
+            !compact -> select(null)
+            else -> playback.onBack()
+        }
+    }
+
     fun exit() {
         active = false
         handler.removeCallbacks(hide)

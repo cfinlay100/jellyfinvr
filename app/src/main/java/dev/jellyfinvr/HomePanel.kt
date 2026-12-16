@@ -35,6 +35,7 @@ internal class HomePanel(
     /** Controller highlight for the sign-in screen; the library keeps its own. */
     private val focus = PanelFocus(view) { listOfNotNull(start) }
     private var start: View? = null
+    private var accountsBack: (() -> Unit)? = null
     private val deviceId = context.getSharedPreferences("installation", Context.MODE_PRIVATE).let { settings ->
         settings.getString("id", null) ?: UUID.randomUUID().toString().also {
             settings.edit().putString("id", it).apply()
@@ -141,6 +142,18 @@ internal class HomePanel(
         val login = action("Sign in") {}
         val cancel = action("Cancel") { accounts() }
         cancel.visibility = View.GONE
+        accountsBack = {
+            when {
+                cancel.visibility == View.VISIBLE -> cancel.performClick()
+                view.findFocus() is EditText -> {
+                    val field = view.findFocus()
+                    (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                        ?.hideSoftInputFromWindow(field.windowToken, 0)
+                    field.clearFocus()
+                }
+                profiles.isNotEmpty() -> browse(profiles.first())
+            }
+        }
 
         fun busy(active: Boolean) {
             listOf(server, username, password, connect, login).forEach { it.isEnabled = !active }
@@ -263,6 +276,7 @@ internal class HomePanel(
         val stick = focus.focused != null || library?.focusedView != null
         focus.hide()
         start = null
+        accountsBack = null
         library?.close()
         view.removeAllViews()
         val panel = LibraryPanel(context, account, { title, resume -> play(account, title, resume) },
@@ -275,6 +289,10 @@ internal class HomePanel(
         library = panel
         view.addView(panel.view)
         if (stick) panel.revealFocus()
+    }
+
+    fun goBack() {
+        if (!closed) library?.goBack() ?: accountsBack?.invoke()
     }
 
     fun refresh() = library?.refresh()

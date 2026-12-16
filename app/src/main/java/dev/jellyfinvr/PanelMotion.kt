@@ -35,11 +35,15 @@ internal class PanelMotion {
     fun layout(base: ScreenLayout, mode: PanelMode): ScreenLayout =
         if (mode == PanelMode.FLOATING) base.copy(size = zoom ?: base.size) else base
 
-    fun zoom(base: ScreenLayout, direction: Int) {
+    fun zoomBy(base: ScreenLayout, delta: Float): Boolean {
         val previous = zoom ?: base.size
-        zoom = if (direction == 0) ScreenLayout.DEFAULT_SIZE else
-            (previous + direction * .05f).coerceIn(ScreenLayout.MIN_SIZE, ScreenLayout.MAX_SIZE)
+        val next = (previous + delta).coerceIn(ScreenLayout.MIN_SIZE, ScreenLayout.MAX_SIZE)
+        if (previous == next) return false
+        zoom = next
+        return true
     }
+
+    fun resetZoom() { zoom = ScreenLayout.DEFAULT_SIZE }
 
     fun clearZoom() { zoom = null }
 

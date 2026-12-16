@@ -101,7 +101,7 @@ class QuestActivity : AppSystemActivity() {
     }
   private var moveControlsOnly = false
   private var moveButton: Button? = null
-  private var centreButton: Button? = null
+  private var zoomResetButton: Button? = null
   private var draggingControls = false
   private var grabbing = false
   private var panelScale = 1f
@@ -176,6 +176,12 @@ class QuestActivity : AppSystemActivity() {
         focused = { wasFocused && sceneReady },
         mode = { panelMode },
         hidden = { controlsCollapsed },
+        zoomBy = { delta -> runOnUiThread {
+          if (sceneReady && wasFocused && panelMode == PanelMode.FLOATING && motion.zoomBy(displayLayout, delta)) {
+            placeScreen()
+            if (sizeLabel?.isShown == true) updateSizeLabel()
+          }
+        } },
         action = { command -> runOnUiThread { handleShortcut(command) } },
         grabFrame = ::gripFrame,
         grab = { held, controls -> runOnUiThread { setGrabbing(held, controls) } },
@@ -186,6 +192,11 @@ class QuestActivity : AppSystemActivity() {
 
   private fun handleShortcut(command: PanelAction) {
     if (!wasFocused || !sceneReady) return
+    if (command == PanelAction.BACK) {
+      if (grabbing) return
+      if (watching) deck?.goBack() else home?.goBack()
+      return
+    }
     if (!watching) {
       if (grabbing) return
       val key = when (command) {
@@ -214,17 +225,6 @@ class QuestActivity : AppSystemActivity() {
       }
       PanelAction.TOGGLE_PLAY -> playback.quickToggle()
       PanelAction.REVEAL -> setCollapsed(false)
-      PanelAction.ZOOM_IN, PanelAction.ZOOM_OUT, PanelAction.RESET_SIZE -> {
-        if (panelMode != PanelMode.FLOATING) return
-        val step = when (command) {
-          PanelAction.ZOOM_IN -> 1
-          PanelAction.ZOOM_OUT -> -1
-          else -> 0
-        }
-        motion.zoom(displayLayout, step)
-        placeScreen()
-        updateLabels()
-      }
       else -> Unit
     }
   }
@@ -428,10 +428,10 @@ class QuestActivity : AppSystemActivity() {
         motion.resetControls(panelMode)
         placeControls()
       }
-      centreButton = tap("Centre picture") {
-        armControls(false)
-        motion.centre(panelMode)
-        layoutScene()
+      zoomResetButton = tap("100%") {
+        motion.resetZoom()
+        placeScreen()
+        updateSizeLabel()
       }
     }
     home?.close()
@@ -463,6 +463,8 @@ class QuestActivity : AppSystemActivity() {
     }
     room.addView(roomNote)
     val root = PlayerDeck(ctx, playback, screen, room, ::setCollapsed, { armSave(false); armControls(false) }) {
+      // Back can also be pressed with the controls and panel input disabled.
+      setCollapsed(false)
       deck?.exit()
       playback.back()
       watching = false
@@ -645,10 +647,16 @@ class QuestActivity : AppSystemActivity() {
       voidButton?.backgroundTintList = if (current == Surroundings.VOID) active else idle
       cinemaButton?.backgroundTintList = if (current == Surroundings.CINEMA) active else idle
       moveButton?.visibility = if (environment.cinema) View.GONE else View.VISIBLE
-      centreButton?.visibility = if (environment.cinema) View.GONE else View.VISIBLE
-      sizeLabel?.text = if (moveControlsOnly) "Hold either grip to move the controls. Release to link them here." else note ?: "%.0f%%  ·  %.2f m away  ·  tilt %.0f°  ·  subtitles %.2f m".format(
-          motion.layout(displayLayout, panelMode).size * 100, displayLayout.distance, displayLayout.elevation, displayLayout.subtitleDistance)
+      zoomResetButton?.visibility = if (environment.cinema) View.GONE else View.VISIBLE
+      updateSizeLabel(note)
     }
+  }
+
+  private fun updateSizeLabel(note: String? = null) {
+    val label = sizeLabel ?: return
+    val text = if (moveControlsOnly) "Hold either grip to move the controls. Release to link them here." else note ?: "%.0f%%  ·  %.2f m away  ·  tilt %.0f°  ·  subtitles %.2f m".format(
+        motion.layout(displayLayout, panelMode).size * 100, displayLayout.distance, displayLayout.elevation, displayLayout.subtitleDistance)
+    if (label.text != text) label.text = text
   }
 
   companion object {

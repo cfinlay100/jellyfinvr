@@ -270,13 +270,16 @@ class LibraryPanelTest {
         homeRoutes()
         open()
         waitFor("home") { find("Signal") != null }
+        click("See all  ›")
+        waitFor("continue watching grid") { find("Page 1") != null && find("Signal") != null }
         click("Signal")
         waitFor("details") { find("Mark watched") != null }
         routes["/UserItems/Resume"] = { items() }
         click("Mark watched")
         waitFor("saved") { find("✓  Watched") != null }
         assertEquals("POST", sent.last { it.requestUrl!!.encodedPath.startsWith("/UserPlayedItems") }.method)
-        click("‹  Library")
+        panel!!.goBack()
+        panel!!.goBack()
         waitFor("home without Signal") { find("Fresh Arrival") != null && find("Signal") == null }
         assertTrue("empty shelf hidden", texts().none { it.text == "Continue watching" && it.textSize == 21f })
     }
@@ -350,12 +353,12 @@ class LibraryPanelTest {
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         assertEquals("first press shows the first card", "title:${id(1)}", focusTag())
         assertNotNull("highlight is drawn", panel!!.focusedView!!.foreground)
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(listOf("Signal"), plays)
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        assertEquals("down enters the card's action", "play:${id(1)}", focusTag())
-        press(KeyEvent.KEYCODE_DPAD_UP)
-        assertEquals("title:${id(1)}", focusTag())
-        press(KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_DOWN)
         assertEquals("next shelf", "title:${id(2)}", focusTag())
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(listOf("Signal", "Harbour Lights"), plays)
         press(KeyEvent.KEYCODE_DPAD_LEFT)
         assertTrue("left reaches the menu", focusTag()!!.startsWith("nav:"))
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
@@ -381,8 +384,8 @@ class LibraryPanelTest {
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         waitFor("focus returns to the card") { find("Play now") == null && focusTag() == "title:${id(3)}" }
         pressUntil(KeyEvent.KEYCODE_DPAD_UP, "reach Signal") { focusTag() == "title:${id(1)}" }
-        press(KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_CENTER)
-        assertEquals(listOf("Signal"), plays)
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(listOf("Signal", "Harbour Lights", "Signal"), plays)
     }
 
     @Test fun stickScrollsTheGridReachesPagingAndYieldsToThePointer() {

@@ -604,6 +604,15 @@ class PlaybackController(private val activity: Activity) {
     }
 
     /** Also used when the bar hides itself, so the slider never reappears on its own. */
+    internal fun dismissPopup(): Boolean {
+        when {
+            quickVolume.open -> closeVolume()
+            chooser.state != null && chooser.isShown -> closeChooser()
+            else -> return false
+        }
+        return true
+    }
+
     internal fun closeVolume() {
         quickVolume.hide()
         if (built) quickAudio.backgroundTintList = theatreTint(DeckStyle.SURFACE)
