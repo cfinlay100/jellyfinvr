@@ -39,6 +39,8 @@ interface Engine {
     fun selectTrack(kind: TrackKind, id: String?)
     /** Show subtitles [delayMs] later (negative: earlier). Carries over to the next source loaded. */
     fun setSubtitleDelay(delayMs: Long)
+    val canDelayAudio: Boolean get() = false
+    fun setAudioDelay(delayMs: Long) = Unit
     /**
      * The player's own volume, 0–100% of the system level; never louder than the source.
      * Call before [play] so a new source starts at the right level. Carries over to later sources.

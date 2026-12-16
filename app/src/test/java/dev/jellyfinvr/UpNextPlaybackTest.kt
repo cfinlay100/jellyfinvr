@@ -215,6 +215,22 @@ class UpNextPlaybackTest {
         assertFalse("Chapters" in buttons())
     }
 
+    @Test fun originalOnlyPersistsAndStillAllowsManualConversion() {
+        controller.compatibility = { _, _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
+        open(first)
+        tap("Auto fallback")
+        assertFalse(PlaybackDefaults(activity).autoFallback)
+        engines.single().onFailed(PlaybackFailure.DECODER)
+        idle()
+        assertTrue("Original only" in buttons())
+        assertEquals(1, engines.size)
+        tap("Compatibility")
+        settle { engines.size == 2 }
+        assertEquals(2, engines.size)
+        assertTrue("Compatibility ✓" in buttons())
+        assertFalse(PlaybackDefaults(activity).autoFallback)
+    }
+
     @Test fun aFailedOriginalFallsBackToCompatibilityOnce() {
         val opened = mutableListOf<String>()
         controller.compatibility = { _, id, _ ->

@@ -1,12 +1,16 @@
 package dev.jellyfinvr
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
@@ -73,6 +77,8 @@ class LibraryPanel(
   private var stale = false
   /** Details already fetched this session, by title id, with the title's trailers. */
   private val detailsCache = mutableMapOf<String, Pair<TitleDetails, List<Title>>>()
+  /** Trailer links no app could open this session, so they aren't offered again. */
+  private val unopenableLinks = mutableSetOf<String>()
   private data class Location(
       val section: String,
       val heading: String,
@@ -934,10 +940,21 @@ class LibraryPanel(
       tagline.text = info.tagline
       tagline.visibility = View.VISIBLE
     }
-    trailers.firstOrNull()?.let { trailer ->
+    // A trailer on the server plays in the app; otherwise a link on an approved site opens in the browser.
+    val local = trailers.firstOrNull()
+    val link = info.remoteTrailers.firstOrNull { it.url !in unopenableLinks }
+    if (local != null) {
       trailerSlot?.addView(button("▶  Trailer") {
-        if (!closed && !mutationBusy) onPlay(trailer, false)
+        if (!closed && !mutationBusy) onPlay(local, false)
       }.apply { tag = "detail:trailer" }, linear(140, 56).apply { leftMargin = dp(10) })
+    } else if (link != null) {
+      trailerSlot?.addView(button("Trailer on ${link.provider}  ↗") {
+        if (!closed && !mutationBusy) openTrailerLink(link)
+      }.apply {
+        tag = "detail:trailer-link"
+        contentDescription = "Opens the ${link.provider} trailer in the browser"
+        setPadding(dp(16), 0, dp(16), 0)
+      }, LinearLayout.LayoutParams(-2, dp(56)).apply { leftMargin = dp(10) })
     }
     fun chips(heading: String, list: List<Pair<String, () -> Unit>>, tagPrefix: String) {
       if (list.isEmpty()) return
@@ -964,6 +981,21 @@ class LibraryPanel(
       facts.addView(label("${info.versions} versions available. Playback uses the server's default.", 15, muted),
           linear(-1, -2).apply { topMargin = dp(14) })
     }
+  }
+
+  /** Opens [link] in the browser, or says so and stops offering it when no app can open it. */
+  private fun openTrailerLink(link: ExternalTrailer) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link.url)).addCategory(Intent.CATEGORY_BROWSABLE)
+    if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+      context.startActivity(intent)
+      return
+    } catch (_: ActivityNotFoundException) {
+    } catch (_: SecurityException) {
+    }
+    unopenableLinks += link.url
+    detailMessage = "Couldn’t open the ${link.provider} trailer. No browser is available."
+    renderDetails()
   }
 
   private fun mutate(title: Title, version: Int, favorite: Boolean) {

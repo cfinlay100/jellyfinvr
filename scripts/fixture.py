@@ -54,10 +54,10 @@ QUIET_LIBRARY = {
     "EnableRealtimeMonitor": False,
     "SaveLocalMetadata": False,
     "MetadataSavers": [],
-    "EnableChapterImageExtraction": False,
-    "ExtractChapterImagesDuringLibraryScan": False,
-    "EnableTrickplayImageExtraction": False,
-    "ExtractTrickplayImagesDuringLibraryScan": False,
+    "EnableChapterImageExtraction": True,
+    "ExtractChapterImagesDuringLibraryScan": True,
+    "EnableTrickplayImageExtraction": True,
+    "ExtractTrickplayImagesDuringLibraryScan": True,
     "EnableEmbeddedTitles": False,
 }
 

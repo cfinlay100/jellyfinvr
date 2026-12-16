@@ -519,6 +519,97 @@ class LibraryPanelTest {
         assertNull(find("Couldn’t load suggested for you."))
     }
 
+    private fun details(trailers: String) = items("""{"Id":"${id(3)}","Name":"Fresh Arrival","Type":"Movie",
+        "Taglines":["Nothing stays new."],"RemoteTrailers":$trailers}""")
+
+    @Test fun aTrailerOnTheServerIsPreferredOverALink() {
+        homeRoutes()
+        routes["/Items?ids"] = { details("""[{"Url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ"}]""") }
+        routes["/Items/${id(3)}/LocalTrailers"] = { "[${item(9, "Fresh Arrival trailer", "Trailer")}]" }
+        val plays = mutableListOf<String>()
+        open(onPlay = { title, _ -> plays += title.name })
+        waitFor("home") { find("Fresh Arrival") != null }
+        click("Fresh Arrival")
+        waitFor("local trailer") { find("▶  Trailer") != null }
+        assertNull(find("Trailer on YouTube  ↗"))
+        click("▶  Trailer")
+        assertEquals(listOf("Fresh Arrival trailer"), plays)
+        assertNull(shadowOf(activity).nextStartedActivity)
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun withoutALocalTrailerALinkOpensTheBrowser() {
+        homeRoutes()
+        routes["/Items?ids"] = { details("""[{"Url":"intent://x#Intent;end"},{"Url":"http://youtu.be/dQw4w9WgXcQ?api_key=leak"}]""") }
+        routes["/Items/${id(3)}/LocalTrailers"] = { "[]" }
+        val plays = mutableListOf<String>()
+        open(onPlay = { title, _ -> plays += title.name })
+        waitFor("home") { find("Fresh Arrival") != null }
+        click("Fresh Arrival")
+        waitFor("trailer link") { find("Trailer on YouTube  ↗") != null }
+        assertNull(find("▶  Trailer"))
+        assertEquals("Opens the YouTube trailer in the browser", find("Trailer on YouTube  ↗")!!.contentDescription)
+        snapshot("library-details-trailer-link")
+        click("Trailer on YouTube  ↗")
+        val started = shadowOf(activity).nextStartedActivity
+        assertEquals(android.content.Intent.ACTION_VIEW, started.action)
+        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", started.dataString)
+        assertTrue(started.hasCategory(android.content.Intent.CATEGORY_BROWSABLE))
+        assertEquals(emptyList<String>(), plays)
+        assertFalse(sent.any { it.requestUrl.toString().contains("youtube") })
+    }
+
+    @Test fun aFailedLocalLookupStillOffersTheLink() {
+        homeRoutes()
+        routes["/Items?ids"] = { details("""[{"Url":"https://vimeo.com/76979871"}]""") }
+        routes["/Items/${id(3)}/LocalTrailers"] = { "500" }
+        open()
+        waitFor("home") { find("Fresh Arrival") != null }
+        click("Fresh Arrival")
+        waitFor("trailer link") { find("Trailer on Vimeo  ↗") != null }
+    }
+
+    @Test fun unsafeOrMissingLinksShowNoTrailer() {
+        homeRoutes()
+        routes["/Items?ids"] = { details("""[{"Url":"javascript:alert(1)"},{"Url":"https://evil.example/watch?v=dQw4w9WgXcQ"},
+            {"Url":"https://user:pw@www.youtube.com/watch?v=dQw4w9WgXcQ"},{"Name":"x"},"https://youtu.be/dQw4w9WgXcQ",7]""") }
+        routes["/Items/${id(3)}/LocalTrailers"] = { "[]" }
+        routes["/Items/Latest"] = { "[${item(3, "Fresh Arrival")},${item(5, "Late Arrival")}]" }
+        open()
+        waitFor("home") { find("Fresh Arrival") != null }
+        click("Fresh Arrival")
+        waitFor("tagline") { find("Nothing stays new.") != null }
+        assertTrue(texts().none { it.text.contains("Trailer") })
+
+        click("‹  Library")
+        routes["/Items?ids"] = { details("\"not a list\"") }
+        click("Late Arrival")
+        waitFor("other details") { find("Nothing stays new.") != null }
+        assertTrue(texts().none { it.text.contains("Trailer") })
+    }
+
+    @Test fun aLinkNoAppCanOpenIsReportedAndWithdrawn() {
+        homeRoutes()
+        routes["/Items?ids"] = { details("""[{"Url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ"}]""") }
+        routes["/Items/${id(3)}/LocalTrailers"] = { "[]" }
+        shadowOf(activity.application).checkActivities(true)
+        open()
+        waitFor("home") { find("Fresh Arrival") != null }
+        click("Fresh Arrival")
+        waitFor("trailer link") { find("Trailer on YouTube  ↗") != null }
+        click("Trailer on YouTube  ↗")
+        waitFor("failure message") { find("Couldn’t open the YouTube trailer. No browser is available.") != null }
+        waitFor("details again") { find("Nothing stays new.") != null }
+        assertNull(find("Trailer on YouTube  ↗"))
+        assertNull(shadowOf(activity).nextStartedActivity)
+
+        // It stays withdrawn when the details open again.
+        click("‹  Library")
+        click("Fresh Arrival")
+        waitFor("reopened details") { find("Nothing stays new.") != null }
+        assertNull(find("Trailer on YouTube  ↗"))
+    }
+
     @Test fun detailsRetryAFailedTrailerLookupAndReportExpiry() {
         homeRoutes()
         routes["/Items?ids"] = { items("""{"Id":"${id(3)}","Name":"Fresh Arrival","Type":"Movie","Taglines":["Nothing stays new."]}""") }

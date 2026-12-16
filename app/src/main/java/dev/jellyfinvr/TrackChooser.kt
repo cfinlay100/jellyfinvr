@@ -21,6 +21,7 @@ internal class TrackChooser(
     private val onPick: (TrackKind, String?) -> Unit,
     private val onDelay: (Long) -> Unit,
     private val onClose: () -> Unit,
+    private val onStyle: (CaptionStyle) -> Unit = {},
 ) : LinearLayout(context) {
     data class State(
         val kind: TrackKind,
@@ -29,10 +30,11 @@ internal class TrackChooser(
         /** The engine has reported its tracks for the current source. */
         val known: Boolean,
         val tracks: List<MediaTrack>,
-        /** Null when the current engine can't shift subtitles. */
+        /** Null when the engine cannot shift this kind of track. */
         val delayMs: Long?,
     )
 
+    private val defaults = PlaybackDefaults(context)
     var state: State? = null
         private set
 
@@ -58,7 +60,11 @@ internal class TrackChooser(
         when {
             !next.playing -> message("Start playback to choose ${noun(next.kind)}.")
             !next.known -> message("Reading tracks…")
-            else -> rows(next)
+            else -> {
+                rows(next)
+                preferences(next)
+                if (next.kind == TrackKind.SUBTITLE) captions(next)
+            }
         }
     }
 
@@ -76,11 +82,11 @@ internal class TrackChooser(
                 setPadding(dp(8), 0, 0, 0)
                 maxLines = 1
             }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.2f))
-            if (state.kind == TrackKind.SUBTITLE && state.playing) {
+            if (state.playing) {
                 val delay = state.delayMs
                 if (delay == null) {
                     addView(TextView(context).apply {
-                        text = "Subtitle delay needs mpv"
+                        text = if (state.kind == TrackKind.AUDIO) "Audio delay needs mpv" else "Subtitle delay needs mpv"
                         textSize = 17f
                         setTextColor(DeckStyle.MUTED)
                         maxLines = 1
@@ -96,6 +102,46 @@ internal class TrackChooser(
             }
             tap("Done", 0.8f) { onClose() }
         }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    }
+
+    private fun preferences(state: State) {
+        val kind = state.kind
+        val current = defaults.preference(kind)
+        val language = TrackUi.languageKey(state.tracks.firstOrNull { it.selected }?.language)
+            ?.takeIf { it.length in 2..3 }
+        fun save(value: String?) {
+            defaults.remember(kind, value)
+            show(state)
+        }
+        message("For future titles · ${PlaybackDefaults.label(current)}")
+        addView(LinearLayout(context).apply {
+            tap("Player default", 1f, current == null) { save(null) }
+            if (language != null) {
+                tap("Prefer ${PlaybackDefaults.label(language)}", 1.25f, current == language) { save(language) }
+            }
+            if (kind == TrackKind.SUBTITLE) {
+                tap("Forced only", 1f, current == PlaybackDefaults.FORCED) { save(PlaybackDefaults.FORCED) }
+                tap("Always off", 1f, current == PlaybackDefaults.OFF) { save(PlaybackDefaults.OFF) }
+            }
+        })
+    }
+
+    private fun captions(state: State) {
+        val style = defaults.captions
+        fun change(next: CaptionStyle) {
+            val safe = next.safe()
+            defaults.captions = safe
+            onStyle(safe)
+            show(state)
+        }
+        addView(LinearLayout(context).apply {
+            tap("Smaller", 1f) { change(style.copy(size = style.size - 10)) }
+            tap("Text ${style.size}%", 1f, style.size != 100) { change(style.copy(size = 100)) }
+            tap("Larger", 1f) { change(style.copy(size = style.size + 10)) }
+            tap("Lower", 1f) { change(style.copy(lift = style.lift - 5)) }
+            tap("Lift ${style.lift}%", 1f, style.lift != 0) { change(style.copy(lift = 0)) }
+            tap("Higher", 1f) { change(style.copy(lift = style.lift + 5)) }
+        })
     }
 
     private fun message(text: String) {

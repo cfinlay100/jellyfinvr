@@ -429,15 +429,20 @@ class JellyfinClientTest {
             "People":[{"Name":"Ada Vale","Id":"$actor","Role":"Pilot","Type":"Actor"},
                       {"Name":"Rex Moon","Id":"$director","Type":"Director"},
                       {"Name":"Ada Vale","Id":"$actor","Role":"Pilot (voice)","Type":"Actor"}],
-            "MediaSources":[{"Id":"a"},{"Id":"b"}]}"""))
+            "MediaSources":[{"Id":"a"},{"Id":"b"}],
+            "RemoteTrailers":[{"Url":"javascript:alert(1)"},{"Name":"No link"},"https://youtu.be/dQw4w9WgXcQ",{"Url":42},
+                {"Url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ&api_key=leak","Name":"Trailer"},
+                {"Url":"https://youtu.be/dQw4w9WgXcQ"},{"Url":"https://vimeo.com/76979871"}]}"""))
         assertEquals(
             TitleDetails("One last job.", listOf(Facet(genre, "Drama")),
-                listOf(CastMember(Facet(actor, "Ada Vale"), "Pilot")), versions = 2),
+                listOf(CastMember(Facet(actor, "Ada Vale"), "Pilot")), versions = 2,
+                remoteTrailers = listOf(ExternalTrailer("YouTube", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+                    ExternalTrailer("Vimeo", "https://vimeo.com/76979871"))),
             client.details(account, episodeId),
         )
         val sent = server.takeRequest()
         assertEquals(episodeId, sent.query("ids"))
-        assertEquals("Taglines,Genres,People,MediaSources", sent.query("fields"))
+        assertEquals("Taglines,Genres,People,MediaSources,RemoteTrailers", sent.query("fields"))
         server.enqueue(page())
         assertEquals(TitleDetails(), client.details(account, episodeId))
     }

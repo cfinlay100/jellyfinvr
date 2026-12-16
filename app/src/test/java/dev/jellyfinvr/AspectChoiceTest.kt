@@ -12,6 +12,30 @@ class AspectChoiceTest {
         assertEquals(4f / 3f, AspectChoice.CLASSIC.applied(16f / 9f), 0f)
     }
 
+    @Test fun fillCropsOnlyTheExcessAndPreservesProportions() {
+        for (ratio in listOf(.75f, 4f / 3f, 16f / 9f, 2.39f)) {
+            val crop = AspectChoice.FILL.crop(ratio, 100)
+            assertTrue(crop.horizontal == 0f || crop.vertical == 0f)
+            assertEquals(ScreenLayout.BASE_ASPECT,
+                ratio * (1f - 2 * crop.horizontal) / (1f - 2 * crop.vertical), .0001f)
+        }
+    }
+
+    @Test fun zoomCropsSymmetricallyAndOriginalRestoresTheFullPicture() {
+        val crop = AspectChoice.ORIGINAL.crop(2.39f, 125)
+        assertEquals(.1f, crop.horizontal, .0001f)
+        assertEquals(crop.horizontal, crop.vertical)
+        assertEquals(Crop(0f, 0f), AspectChoice.ORIGINAL.crop(2.39f, 100))
+        assertEquals(Crop(0f, 0f), AspectChoice.WIDE.crop(1.333f, 100))
+    }
+
+    @Test fun invalidStoredValuesStayWithinTheLayer() {
+        assertEquals(3f, AspectChoice.CUSTOM.applied(1f, 7f))
+        assertEquals(ScreenLayout.BASE_ASPECT, AspectChoice.CUSTOM.applied(1f, Float.NaN))
+        assertEquals(Crop(0f, 0f), AspectChoice.FILL.crop(Float.NaN, -100))
+        assertEquals(AspectChoice.FILL.crop(2.39f, 150), AspectChoice.FILL.crop(2.39f, 800))
+    }
+
     @Test fun savedKeysRestoreAndUnknownOnesFallBack() {
         AspectChoice.values().forEach { assertEquals(it, AspectChoice.restore(it.key)) }
         assertEquals(AspectChoice.ORIGINAL, AspectChoice.restore(null))
