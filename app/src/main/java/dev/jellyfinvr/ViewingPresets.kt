@@ -42,6 +42,8 @@ internal enum class PresetSlot(val label: String, val default: ViewingPreset) {
     DESK("Desk", ViewingPreset(size = 0.8f, distance = 2.5f, elevation = 0f, subtitleOffset = 0.3f)),
     // Bed: lying back, screen tilted well up (not straight overhead) and a little closer.
     BED("Bed", ViewingPreset(size = 1.1f, distance = 3.0f, elevation = 60f, subtitleOffset = 0.4f)),
+    // Cinema: a big screen set well back, like a seat in the middle of a theatre.
+    CINEMA("Cinema", ViewingPreset(size = 1.4f, distance = 4.5f, elevation = 0f, subtitleOffset = 0.6f)),
     ;
 
     val key get() = "preset.${name.lowercase()}"

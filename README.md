@@ -36,7 +36,7 @@ Standalone Quest 3 client for Jellyfin. This test build includes a floating libr
 - Open **Audio** or **Subtitles** to choose a track by language and format. A check mark shows the current selection. Choose **Off** to hide subtitles. In mpv, adjust subtitle delay in 0.1 or 0.5 second steps and tap the value to reset it. When switching players on the same title, the app tries to match your selection.
 - Under **More → Cinema**, choose **Passthrough**, **Void** or **Cinema**. In Cinema, drag **House lights** to set the auditorium brightness. Release to apply and save it. The movie brightness stays unchanged. The browser always uses passthrough. If the cinema fails to load, the app switches to Void.
 - Under **More → Screen**, choose the picture shape: **Original** follows the file, while 16:9, 4:3, 1.85:1 and 2.39:1 force that shape for wrongly flagged or squeezed sources. The whole frame always shows, so a forced shape stretches rather than crops. The choice is saved.
-- Under **More → Screen**, adjust size, distance and tilt, then choose **Save…** and a preset slot. Tap Couch, Desk or Bed to recall a position.
+- Under **More → Screen**, adjust size, distance and tilt, then choose **Save…** and a preset slot. Tap Couch, Desk, Bed or Cinema to recall a position. Cinema starts as a large screen set well back.
 
 ## Build and install
 

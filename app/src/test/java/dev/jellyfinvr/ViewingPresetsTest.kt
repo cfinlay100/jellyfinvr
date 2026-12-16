@@ -16,7 +16,8 @@ class ViewingPresetsTest {
             // Clamping a default must not change it.
             assertEquals(slot.name, slot.default, ViewingPreset.of(slot.default.applyTo(ScreenLayout())))
         }
-        assertEquals(3, PresetSlot.values().map { it.default }.toSet().size)
+        assertEquals(4, PresetSlot.values().map { it.default }.toSet().size)
+        assertTrue(PresetSlot.CINEMA.default.distance > PresetSlot.COUCH.default.distance)
         assertTrue(PresetSlot.BED.default.elevation > PresetSlot.COUCH.default.elevation)
     }
 
