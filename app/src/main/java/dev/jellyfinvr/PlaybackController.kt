@@ -239,7 +239,7 @@ class PlaybackController(private val activity: Activity) {
         typeface = DeckStyle.REGULAR
         setTextColor(DeckStyle.MUTED)
         setPadding(dp(8), dp(6), dp(8), 0)
-        maxLines = 7
+        maxLines = 9
         text = "Preparing video surface…"
     }
 
@@ -748,7 +748,8 @@ class PlaybackController(private val activity: Activity) {
             if (current == generation) {
                 val hz = runCatching(displayHz).getOrNull()?.takeIf { it.isFinite() && it > 0f }
                 val display = hz?.let { " · " + it.toString().removeSuffix(".0") + " Hz" }.orEmpty()
-                status.text = "$name$display · $message"
+                val original = (stream as? CompatibilityStream)?.sourceLabel?.let { "$it\n" }.orEmpty()
+                status.text = "$original$name$display · $message"
             }
         }
         val captions: (List<Cue>) -> Unit = { if (current == generation) onSubtitle(it) }

@@ -22,6 +22,14 @@ The server's session summary sometimes showed DirectPlay during conversion. The 
 - Embedded SRT and ASS selection worked. The external SRT fixture delivered a Media3 cue after seeking. The external label assertion failed because merged track IDs have a source prefix. A unit test covers the correction. Repeat that assertion on hardware. PGS, VobSub, WebVTT, SSA and visual sync still need checks.
 - Media3 confirmed 72 Hz at 23.976 and 24 fps, 120 Hz at 25 and 60 fps, and 90 Hz at 30 fps. mpv confirmed 80 Hz at 40 fps. 25 fps has uneven cadence at 120 Hz.
 
+## Server tests without a headset
+
+Run `python3 scripts/fixture.py` after pulling the pinned Jellyfin image listed in the README. The disposable server passed these checks on 17 December.
+
+- **Convert audio** kept AVC video and converted each of TrueHD, DTS, E-AC-3, FLAC, Opus and MP3 to AAC. It also kept HEVC Main 10 while converting AC-3 to AAC. The client fetched fMP4 segments and checked the server's detailed stream-copy flags and output codecs.
+- **Auto** selected the original SDR file for a simulated HEVC Main 10 decoder and requested conversion for the same video tagged PQ or HLG. These samples exercise metadata and playback decisions only. Colour accuracy still needs reference footage.
+- **External captions** downloaded as SRT, WebVTT, ASS and SSA. All four languages and cue text survived retrieval. Rendering, styling and timing need player checks.
+
 ## Repeat a smoke test
 
 Install the debug APK and the separate instrumentation package on a USB-authorised Quest. Keep the headset awake and the VR app focused. The test takes over the app and ends the current playback session.

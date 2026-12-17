@@ -66,7 +66,7 @@ class QuestChecks : Instrumentation() {
                     val title = when (clip) {
                         "server-aac", "server-remux" -> "Prism"
                         "server-convert" -> "Relic"
-                        "server-auto" -> "Audio (2025)"
+                        "server-auto" -> "Audio"
                         else -> "Signal"
                     }
                     controller.write("mpvPreferred", engine == "mpv")

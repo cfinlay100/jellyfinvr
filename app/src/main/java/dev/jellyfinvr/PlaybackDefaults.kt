@@ -64,15 +64,19 @@ internal class PlaybackDefaults(context: Context) {
     }
 }
 
-internal fun streamStats(width: Int?, height: Int?, bitrate: Double?, aheadSeconds: Double?): String {
+internal fun videoStats(width: Int?, height: Int?, bitrate: Double?): String {
     val size = if (width != null && width > 0 && height != null && height > 0) "${width}×$height" else "—"
     val rate = bitrate?.takeIf { it.isFinite() && it > 0 }?.let {
         String.format(Locale.ROOT, "%.2f Mbps", it / 1_000_000)
     } ?: "—"
+    return "$size · video $rate"
+}
+
+internal fun streamStats(width: Int?, height: Int?, bitrate: Double?, aheadSeconds: Double?): String {
     val buffer = aheadSeconds?.takeIf { it.isFinite() && it >= 0 }?.let {
         String.format(Locale.ROOT, "%.1f s", it)
     } ?: "—"
-    return "$size · video $rate · buffered $buffer"
+    return "${videoStats(width, height, bitrate)} · buffered $buffer"
 }
 
 /** Relative text size in percent and extra bottom margin in percentage points. */

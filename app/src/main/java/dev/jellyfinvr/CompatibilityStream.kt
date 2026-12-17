@@ -72,6 +72,7 @@ internal class CompatibilityStream(
     private val counter = AtomicInteger()
     private val lock = Any()
     @Volatile private var session: PlaybackNegotiation.Session? = null
+    val sourceLabel: String? get() = session?.sourceLabel
     @Volatile private var closed = false
     private val verifyLock = Any()
     /** Compatibility converts by design; a copy path is confirmed at its first segment. */

@@ -57,6 +57,8 @@ Under **More → Playback**, choose a path for a film or episode.
 | Convert audio | Copy the video and request stereo AAC audio. |
 | Compatibility | Request H.264 SDR and AAC with the selected quality ceiling. |
 
+On server paths, the **Original** line shows the source video and audio codecs, resolution and bitrate when Jellyfin supplies them. Compare it with the stream statistics below to see what changed.
+
 Tap the selected server path again to leave it. The two copy paths keep the source HDR and do not burn in captions. They can fail if Jellyfin cannot confirm stream copying. Try Convert audio for unsupported soundtracks or Compatibility for unsupported video. For the most accurate check, open the Jellyfin dashboard during playback and compare its method and codecs with the player diagnostics.
 
 **Load external subtitles** looks for Jellyfin text tracks (SRT, WebVTT, ASS and SSA). Tap **Add … & play** to restart with the files, then choose a track under Subtitles. Downloads are limited to 16 tracks and 24 MiB per title. The client removes temporary files when leaving the title. Embedded PGS and VobSub support depends on the engine. Test styled subtitles in mpv and use Media3 for adjustable caption depth.
