@@ -52,15 +52,15 @@ A signed build does not upgrade a debug install. Uninstall the debug build first
 
 ## Upload to a Meta release channel
 
-Use Meta's [Platform Utility](https://developers.meta.com/horizon/resources/publish-reference-platform-command-line-utility/). Take the app secret from the dashboard's API tab and keep it out of shell history.
+Use Meta's [Platform Utility](https://developers.meta.com/horizon/resources/publish-reference-platform-command-line-utility/). Authenticate with a user token from **Account → Account settings → Get Oculus platform utility token**, or swap `--token` for `--app-secret` with the secret from the app's API tab. Keep either out of shell history.
 
 ```sh
-ovr-platform-util upload-quest-build --app-id 1520916067771856 --app-secret "$FINEMA_APP_SECRET" \
+ovr-platform-util upload-quest-build --app-id 1520916067771856 --token "$FINEMA_TOKEN" \
   --apk app/build/outputs/apk/release/app-release.apk --channel alpha --age-group TEENS_AND_ADULTS \
   --notes "0.2.0-rc1"
 ```
 
-Each upload needs a higher `versionCode` than the last one in that app.
+Each upload needs a higher `versionCode` than the last one in that app. The validator also needs the Vulkan and GLES features, landscape orientation and the focus-aware flag in the manifest. `check_release.py` checks the first three.
 
 ## Before publishing
 

@@ -10,9 +10,13 @@ class ReleaseTest(unittest.TestCase):
         release = """package: name='dev.jellyfinvr'
 launchable-activity: name='dev.jellyfinvr.QuestActivity'
 application: label='Finema' icon='res/E4.xml'
-native-code: 'arm64-v8a'"""
+native-code: 'arm64-v8a'
+uses-gl-es: '0x30000'
+uses-feature: name='android.hardware.vulkan.version' version='4198400'
+uses-implied-feature: name='android.hardware.screen.landscape' reason='landscape'"""
         check_manifest(release)
-        for bad in [release.replace("QuestActivity", "Main"), release + "\napplication-debuggable"]:
+        for bad in [release.replace("QuestActivity", "Main"), release + "\napplication-debuggable",
+                    release.replace("vulkan", "vk")]:
             with self.assertRaises(ValueError):
                 check_manifest(bad)
 

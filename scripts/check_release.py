@@ -17,6 +17,10 @@ def check_manifest(badging):
         "launchable-activity: name='dev.jellyfinvr.QuestActivity'",
         "application: label='Finema' icon='res/",
         "native-code: 'arm64-v8a'",
+        # Meta's upload validator rejects builds without these.
+        "uses-gl-es: '0x30000'",
+        "uses-feature: name='android.hardware.vulkan.version'",
+        "uses-implied-feature: name='android.hardware.screen.landscape'",
     )
     for marker in required:
         if marker not in badging:
