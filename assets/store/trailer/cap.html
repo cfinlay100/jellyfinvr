@@ -1,0 +1,12 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600&display=block" rel="stylesheet">
+<style>html,body{margin:0;width:1920px;height:1080px;background:transparent;font-family:Outfit,sans-serif}
+.g{position:absolute;left:0;right:0;bottom:0;height:360px;background:linear-gradient(transparent,rgba(4,6,14,.85))}
+.t{position:absolute;left:110px;bottom:100px;color:#F1F4FF;font-weight:600;font-size:76px;letter-spacing:.01em;text-shadow:0 4px 30px rgba(0,0,0,.6)}
+.t small{display:block;font-weight:400;font-size:38px;color:#B9C2E8;margin-top:14px}
+.top .g{top:0;bottom:auto;background:linear-gradient(rgba(4,6,14,.85),transparent)} .top .t{top:90px;bottom:auto} .br .g{display:none} .br .t{left:auto;right:90px;bottom:36px;text-align:right}
+.end{position:absolute;left:0;right:0;bottom:250px;text-align:center;color:#C9D0F2;font-size:46px;font-weight:400}
+</style></head><body><div id="r"></div><script>
+const p=new URLSearchParams(location.search);const t=p.get('t'),s=p.get('s')||'';
+document.getElementById('r').innerHTML=p.get('end')?`<div class="end">${t}</div>`:`<div class="${p.get('pos')||'top'}"><div class="g"></div><div class="t">${t}${s?`<small>${s}</small>`:''}</div></div>`;
+</script></body></html>
