@@ -1,4 +1,7 @@
-"""Collect local player review evidence. This is not a distribution archive."""
+"""Collect the player's corresponding source: pinned archives, build recipe, configurations and licences.
+
+Attach build/native/player-review.zip to each GitHub release that ships an APK.
+"""
 import hashlib
 from pathlib import Path
 import zipfile

@@ -228,6 +228,7 @@ internal class HomePanel(
         }
         left.line(advanced)
         left.line(labButton)
+        left.line(action("Open-source licences") { licences() })
         if (profiles.isNotEmpty()) left.line(label("Saved profiles", 23))
         profiles.forEach { account ->
             val profile = LinearLayout(context)
@@ -248,6 +249,34 @@ internal class HomePanel(
         form.line(login)
         form.line(feedback)
         form.line(cancel)
+    }
+
+    /** Shows the bundled open-source notices; Back returns to the accounts screen. */
+    private fun licences() {
+        if (closed) return
+        view.removeAllViews()
+        generation++
+        val page = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(50), dp(28), dp(50), dp(28))
+        }
+        val back = action("Back") { accounts() }
+        val heading = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+        heading.addView(back)
+        heading.addView(label("Open-source licences", 30).apply { setPadding(dp(24), 0, 0, 0) })
+        page.line(heading)
+        val text = runCatching { context.assets.open("licenses.txt").bufferedReader().use { it.readText() } }
+            .getOrDefault("Licence notices are unavailable in this build.")
+        val body = label(text, 16, white).apply { setTextIsSelectable(false) }
+        val scroll = ScrollView(context).apply {
+            background = box(DeckStyle.PANEL)
+            setPadding(dp(28), dp(18), dp(28), dp(18))
+            addView(body)
+        }
+        page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        view.addView(page, FrameLayout.LayoutParams(-1, -1))
+        start = back
+        accountsBack = { accounts() }
     }
 
     private fun select(account: Account) {

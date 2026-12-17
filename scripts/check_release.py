@@ -31,6 +31,8 @@ def inventory(apk):
         if bad:
             raise ValueError(f"Invalid archive member {bad}")
         files = sorted(name for name in archive.namelist() if name.endswith(".so"))
+        if "assets/licenses.txt" not in archive.namelist():
+            raise ValueError("Missing open-source notices")
         for lib in ("libmpv.so", "libavcodec.so", "libMetaSpatialSDK.so", "libopenxr_loader.so"):
             if "lib/arm64-v8a/" + lib not in files:
                 raise ValueError(f"Missing {lib}")
@@ -41,6 +43,15 @@ def inventory(apk):
                 raise ValueError(f"Restricted native build flag in {name}. Rebuild with -PsourcePlayer=true")
             rows.append(f"{hashlib.sha256(data).hexdigest()}  {name}")
         return rows
+
+
+def check_notices(apk, badging):
+    """The bundled notices must link to the source release for this exact version."""
+    version = badging.split("versionName='", 1)[1].split("'", 1)[0]
+    with zipfile.ZipFile(apk) as archive:
+        text = archive.read("assets/licenses.txt").decode()
+    if f"/releases/tag/v{version}\n" not in text:
+        raise ValueError(f"Notices do not link to the v{version} source release. Run scripts/native/notices.py")
 
 
 def signer(certs):
@@ -69,6 +80,7 @@ def main():
     check_manifest(badging)
     subprocess.run([build_tools / "zipalign", "-c", "4", APK], check=True)
     rows = inventory(APK)
+    check_notices(APK, badging)
     out = ROOT / "build/release"
     out.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(APK.read_bytes()).hexdigest()

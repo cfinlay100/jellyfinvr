@@ -6,7 +6,7 @@ Standalone Quest 3 client for Jellyfin. This test build includes a floating libr
 
 ## Release candidate
 
-Local testing only. See the [release checklist](docs/release.md) for packaging, redistribution review and channel checks.
+See the [release checklist](docs/release.md) for packaging, signing, licences and channel checks.
 
 - **More → Cinema → Orbit** places the screen in open space above Earth. Sky brightness adjusts the planets and stars. Select Cinema to return to the vintage theatre.
 - **More → Picture** offers five HDR tone curves in mpv, plus exposure, peak brightness, highlights, shadows, contrast, gamma and saturation. Changes are saved per title and profile. Tap a value to reset it or reset the whole picture. Media3 uses its own decoder output.
@@ -134,4 +134,4 @@ After pressing Stop, run `python3 scripts/measurements.py --benchmark`. To revie
 
 ## Distribution
 
-Local evaluation only. Use the [native build guide](docs/release.md) for the source-built player. Omitting `-PsourcePlayer=true` selects the previous [mpv binding](https://github.com/abdallahmehiz/mpv-android/tree/v0.1.12), which bundles native libraries including a [GPL-enabled FFmpeg build](https://github.com/abdallahmehiz/mpv-android/blob/v0.1.12/buildscripts/scripts/ffmpeg.sh). Review the native build licences, corresponding source, required notices and compatibility with the spatial runtime before redistributing any APK.
+Release builds use the source-built player from the [native build guide](docs/release.md): FFmpeg and mpv under the LGPL 2.1 or later, as separate shared libraries. **Accounts → Open-source licences** shows the notices. Each GitHub release carries the player's corresponding source. Omitting `-PsourcePlayer=true` selects the previous [mpv binding](https://github.com/abdallahmehiz/mpv-android/tree/v0.1.12), which bundles a [GPL-enabled FFmpeg build](https://github.com/abdallahmehiz/mpv-android/blob/v0.1.12/buildscripts/scripts/ffmpeg.sh). Never distribute that build.

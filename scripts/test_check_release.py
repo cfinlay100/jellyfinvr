@@ -2,7 +2,7 @@ import unittest
 from io import BytesIO
 from zipfile import ZipFile
 
-from check_release import check_manifest, inventory, signer, RELEASE_CERT
+from check_release import check_manifest, check_notices, inventory, signer, RELEASE_CERT
 
 
 class ReleaseTest(unittest.TestCase):
@@ -20,6 +20,10 @@ native-code: 'arm64-v8a'"""
         data = BytesIO()
         with ZipFile(data, "w") as archive:
             archive.writestr("lib/arm64-v8a/libMetaSpatialSDK.so", b"test")
+        with self.assertRaisesRegex(ValueError, "notices"):
+            inventory(data)
+        with ZipFile(data, "a") as archive:
+            archive.writestr("assets/licenses.txt", b"notices")
         with self.assertRaisesRegex(ValueError, "libmpv"):
             inventory(data)
 
@@ -28,6 +32,7 @@ native-code: 'arm64-v8a'"""
             with self.subTest(flag=flag):
                 data = BytesIO()
                 with ZipFile(data, "w") as archive:
+                    archive.writestr("assets/licenses.txt", b"notices")
                     for name in ("mpv", "avcodec", "MetaSpatialSDK", "openxr_loader"):
                         archive.writestr(f"lib/arm64-v8a/lib{name}.so", flag if name == "avcodec" else b"ok")
                 with self.assertRaisesRegex(ValueError, "Restricted native build flag"):
@@ -47,3 +52,11 @@ native-code: 'arm64-v8a'"""
         for message, certs in cases.items():
             with self.subTest(message), self.assertRaisesRegex(ValueError, message):
                 signer(certs)
+
+    def test_notices_must_link_to_this_version(self):
+        data = BytesIO()
+        with ZipFile(data, "w") as archive:
+            archive.writestr("assets/licenses.txt", "https://example/releases/tag/v1.0\n")
+        check_notices(data, "package: versionName='1.0' x")
+        with self.assertRaisesRegex(ValueError, "v1.1"):
+            check_notices(data, "package: versionName='1.1' x")
