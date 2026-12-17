@@ -1,0 +1,24 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;width:512px;height:512px;overflow:hidden}
+body{background:linear-gradient(135deg,#29205A 0%,#101633 50%,#052638 100%);position:relative}
+body.clear{background:transparent}
+.glow{position:absolute;inset:0;background:radial-gradient(closest-side,rgba(132,138,255,.3),transparent 75%)}
+svg.s{position:absolute;left:0;top:0;width:100%;height:100%}
+svg.logo{position:absolute;left:50%;top:50%;width:var(--w);transform:translate(-50%,-50%);filter:drop-shadow(0 0 18px rgba(132,138,255,.55))}
+</style></head><body>
+<div class="glow"></div><svg class="s" id="s"></svg>
+<svg class="logo" viewBox="22 35 64 40"><defs><linearGradient id="g" x1="26" y1="42" x2="82" y2="65" gradientUnits="userSpaceOnUse">
+<stop offset="0" stop-color="#DF9AFF"/><stop offset=".5" stop-color="#848AFF"/><stop offset="1" stop-color="#27EEFA"/></linearGradient></defs>
+<path fill="url(#g)" d="M24,50 Q24,40 34,39 Q54,36 74,39 Q84,40 84,50 L84,62 Q84,73 73,73 L66,73 C60,73 59,67 54,67 C49,67 48,73 42,73 L35,73 Q24,73 24,62 Z"/>
+<path fill="#101632" d="M29,51 Q29,45 35,44 Q54,41 73,44 Q79,45 79,51 L79,62 Q79,68 73,68 L66,68 C63,68 61,62 54,62 C47,62 45,68 42,68 L35,68 Q29,68 29,62 Z"/>
+<path fill="#EBFFFF" d="M49,47 Q49,45 51,46 L62,52 Q64,53 62,54 L51,60 Q49,61 49,59 Z"/></svg>
+<script>
+const p=new URLSearchParams(location.search);
+document.documentElement.style.setProperty('--w',(p.get('w')||'72')+'%');
+const mode=p.get('m')||'full';
+if(mode==='fg'){document.body.className='clear';document.querySelector('.glow').remove();document.getElementById('s').remove();}
+if(mode==='bg')document.querySelector('svg.logo').remove();
+let r=11,rnd=()=>(r=(r*16807)%2147483647)/2147483647,s='';
+for(let i=0;i<45;i++)s+=`<circle cx="${rnd()*100}%" cy="${rnd()*100}%" r="${.8+rnd()*1.6}" fill="#fff" opacity="${.15+rnd()*.45}"/>`;
+const st=document.getElementById('s');if(st)st.innerHTML=s;
+</script></body></html>
