@@ -126,7 +126,10 @@ internal class QuestInput(
     private val grab: (Boolean, Boolean) -> Unit,
     private val grabFrame: (Pose) -> Quaternion?,
     private val move: (Aim) -> Unit,
+    /** Called when the pointer switches between tracked hands (true) and physical controllers (false). */
+    private val handsChanged: (Boolean) -> Unit = {},
 ) : SystemBase() {
+    private var hands: Boolean? = null
     private val shortcuts = PanelShortcuts()
     private val controllers = Query.where { has(Controller.id) }
     private val toggle = ButtonBits.ButtonA or ButtonBits.ButtonX
@@ -163,6 +166,8 @@ internal class QuestInput(
         var pointerHeld = false
         var pointerPressed = false
         var dragging = false
+        var sawHand = false
+        var sawController = false
         for (entity in controllers.eval()) {
             if (!entity.isLocal()) continue
             val controller = entity.getComponent<Controller>()
@@ -170,6 +175,7 @@ internal class QuestInput(
             val state = controller.buttonState
             val edge = state and controller.changedButtons
             val physical = controller.type == ControllerType.CONTROLLER
+            if (physical) sawController = true else if (controller.type == ControllerType.HAND) sawHand = true
             if (physical) {
                 pressed = pressed or edge
                 buttons = buttons or state
@@ -193,6 +199,10 @@ internal class QuestInput(
             pointerPressed = pointerPressed || (edge and click != 0)
         }
         if (!dragging) release()
+        if (sawHand != sawController && hands != sawHand) {
+            hands = sawHand
+            handsChanged(sawHand)
+        }
         val direction = when {
             buttons and up != 0 -> PanelAction.UP
             buttons and down != 0 -> PanelAction.DOWN

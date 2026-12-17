@@ -223,6 +223,9 @@ class QuestActivity : AppSystemActivity() {
         grabFrame = ::gripFrame,
         grab = { held, controls -> runOnUiThread { setGrabbing(held, controls) } },
         move = { delta -> runOnUiThread { movePanel(delta) } },
+        handsChanged = { hands -> runOnUiThread {
+          controlEntity?.setComponent(Panel(if (hands) CONTROLS_HAND_PANEL else CONTROLS_PANEL))
+        } },
     ))
     layoutScene()
   }
@@ -333,25 +336,12 @@ class QuestActivity : AppSystemActivity() {
                 attachCurved(subtitleShape, panel)
               },
           ),
-          ViewPanelRegistration(
-              CONTROLS_PANEL,
-              dynamicViewCreator = { _, ctx -> controlsView(ctx) },
-              settingsCreator = {
-                UIPanelSettings(
-                    shape = QuadShapeOptions(width = ScreenLayout.CONTROLS_WIDTH, height = ScreenLayout.CONTROLS_HEIGHT),
-                    display = DpDisplayOptions(width = 1200f, height = 720f),
-                    // The SDK default also clicks with A/X, which are dedicated transport keys.
-                    input = PanelInputOptions(clickButtons = ButtonBits.ButtonTriggerL or ButtonBits.ButtonTriggerR),
-                )
-              },
-              panelSetupWithRootView = { _, panel, _ ->
-                // Video uses layer 0 and captions layer 1. The panel mask must also clear nearer cinema
-                // geometry, while retaining the normal transparent pixels and pointer rendering.
-                panel.panelShapeConfig?.layerConfig?.zIndex = CONTROLS_LAYER // Retain priority on surface resize.
-                panel.layer?.setZIndex(CONTROLS_LAYER)
-                panel.materials?.forEach { it.setDepthTest(DepthTest.ALWAYS) }
-              },
-          ),
+          controlsRegistration(CONTROLS_PANEL,
+              // The SDK default also clicks with A/X, which are dedicated transport keys.
+              ButtonBits.ButtonTriggerL or ButtonBits.ButtonTriggerR),
+          // A hand pinch arrives as A/X rather than a trigger; this copy is shown while hands are tracked.
+          controlsRegistration(CONTROLS_HAND_PANEL, ButtonBits.ButtonTriggerL or ButtonBits.ButtonTriggerR or
+              ButtonBits.ButtonA or ButtonBits.ButtonX),
       )
 
   // Pause when the system menu takes focus (FOCUSED -> VISIBLE); do not auto-resume.
@@ -832,11 +822,32 @@ class QuestActivity : AppSystemActivity() {
     if (label.text != text) label.text = text
   }
 
+  private fun controlsRegistration(id: Int, clickButtons: Int) =
+    ViewPanelRegistration(
+        id,
+        dynamicViewCreator = { _, ctx -> controlsView(ctx) },
+        settingsCreator = {
+          UIPanelSettings(
+              shape = QuadShapeOptions(width = ScreenLayout.CONTROLS_WIDTH, height = ScreenLayout.CONTROLS_HEIGHT),
+              display = DpDisplayOptions(width = 1200f, height = 720f),
+              input = PanelInputOptions(clickButtons = clickButtons),
+          )
+        },
+        panelSetupWithRootView = { _, panel, _ ->
+          // Video uses layer 0 and captions layer 1. The panel mask must also clear nearer cinema
+          // geometry, while retaining the normal transparent pixels and pointer rendering.
+          panel.panelShapeConfig?.layerConfig?.zIndex = CONTROLS_LAYER // Retain priority on surface resize.
+          panel.layer?.setZIndex(CONTROLS_LAYER)
+          panel.materials?.forEach { it.setDepthTest(DepthTest.ALWAYS) }
+        },
+    )
+
   companion object {
     // Panel registration ids are plain ints in the official samples; they need not be R.id values.
     private const val VIDEO_PANEL = 1001
     private const val SUBTITLE_PANEL = 1002
     private const val CONTROLS_PANEL = 1003
+    private const val CONTROLS_HAND_PANEL = 1004
 
     private const val SCREEN_DISTANCE = 3.0f
     private const val SCREEN_WIDTH = 3.2f
