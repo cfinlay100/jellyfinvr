@@ -1,5 +1,6 @@
 import java.security.MessageDigest
 import java.util.HexFormat
+import java.util.Properties
 
 plugins {
     id("com.android.application") version "8.11.1"
@@ -11,7 +12,28 @@ plugins {
 val sourcePlayer = providers.gradleProperty("sourcePlayer").map(String::toBooleanStrict).orElse(false).get()
 val playerDir = rootProject.file("build/native/out")
 
+// The release key lives outside the repository. Without it, release builds stay unsigned.
+val signingPath = providers.gradleProperty("releaseSigning")
+val signingFile = File(signingPath.orNull ?: (System.getProperty("user.home") + "/.config/finema/signing.properties"))
+check(signingFile.isFile || !signingPath.isPresent) { "No signing properties at $signingFile" }
+val signing = Properties().apply { if (signingFile.isFile) signingFile.inputStream().use(::load) }
+fun signingValue(key: String) = signing.getProperty(key) ?: error("$key missing from $signingFile")
+
 android {
+    signingConfigs {
+        if (!signing.isEmpty) create("release") {
+            storeFile = File(signingValue("storeFile"))
+            storePassword = signingValue("storePassword")
+            keyAlias = signingValue("keyAlias")
+            keyPassword = signingValue("keyPassword")
+            // Meta asks Quest builds for both v1 and v2 signatures.
+            enableV1Signing = true
+            enableV2Signing = true
+        }
+    }
+    buildTypes {
+        getByName("release") { signingConfig = signingConfigs.findByName("release") }
+    }
     if (sourcePlayer) {
         check(playerDir.resolve("jniLibs/arm64-v8a/libplayer.so").isFile) {
             "Build the arm64 player with scripts/native/build.sh first"

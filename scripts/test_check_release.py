@@ -2,7 +2,7 @@ import unittest
 from io import BytesIO
 from zipfile import ZipFile
 
-from check_release import check_manifest, inventory
+from check_release import check_manifest, inventory, signer, RELEASE_CERT
 
 
 class ReleaseTest(unittest.TestCase):
@@ -33,3 +33,17 @@ native-code: 'arm64-v8a'"""
                 with self.assertRaisesRegex(ValueError, "Restricted native build flag"):
                     inventory(data)
 
+    def test_signer_requires_release_key_and_both_schemes(self):
+        good = ("Verified using v1 scheme (JAR signing): true\n"
+                "Verified using v2 scheme (APK Signature Scheme v2): true\n"
+                "Signer #1 certificate DN: CN=Finema, O=Finema\n"
+                f"Signer #1 certificate SHA-256 digest: {RELEASE_CERT}\n")
+        self.assertEqual(signer(good), RELEASE_CERT)
+        cases = {
+            "debug": good.replace("CN=Finema, O=Finema", "C=US, O=Android, CN=Android Debug"),
+            "v1": good.replace("JAR signing): true", "JAR signing): false"),
+            "Not the release": good.replace(RELEASE_CERT, "ab12"),
+        }
+        for message, certs in cases.items():
+            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
+                signer(certs)

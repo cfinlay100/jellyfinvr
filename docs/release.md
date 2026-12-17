@@ -1,6 +1,6 @@
 # Finema release candidate
 
-Keep both Media3 and mpv in the candidate. Publication is on hold pending redistribution clearance. Keep the local debug install separate from the unsigned candidate.
+Keep both Media3 and mpv in the candidate. Publication is on hold pending redistribution clearance. Keep the local debug install separate from the release candidate.
 
 ## Native playback review
 
@@ -23,23 +23,50 @@ scripts/native/build.sh
 ./gradlew -PsourcePlayer=true :app:assembleRelease :app:releaseInventory :app:lintRelease :app:testDebugUnitTest
 python3 -B -m unittest discover -s scripts
 python3 scripts/check_release.py
-python3 scripts/native/verify.py app/build/outputs/apk/release/app-release-unsigned.apk
+python3 scripts/native/verify.py app/build/outputs/apk/release/app-release.apk
 python3 scripts/native/evidence.py
 ORG_GRADLE_PROJECT_sourcePlayer=true python3 scripts/fixture.py
 ```
 
 The last command needs Docker and the pinned image listed in the README. It reruns the server integration test separately. Keep the original unit results before running it.
 
-- `app/build/outputs/apk/release/app-release-unsigned.apk` is for inspection only.
+- With the signing key configured, Gradle writes `app/build/outputs/apk/release/app-release.apk`. Without it, the output is `app-release-unsigned.apk` and is for inspection only. Use the unsigned name with `verify.py` in that case.
 - `app/build/reports/release-dependencies.tsv` identifies the resolved release artifacts and their SHA-256 digests.
-- `build/release/inventory.sha256` identifies the unsigned APK and the individual native binaries inside it. Signing changes the APK digest.
+- `build/release/inventory.sha256` identifies the APK and the individual native binaries inside it. `check_release.py` also verifies the v1 and v2 signatures and refuses any certificate except the release key.
+
+## Signing
+
+The release key is a PKCS12 keystore outside the repository. Gradle reads `~/.config/finema/signing.properties`, or the file named by `-PreleaseSigning=<path>`:
+
+```properties
+storeFile=/home/<user>/.config/finema/finema-release.jks
+storePassword=<password>
+keyAlias=finema
+keyPassword=<same password>
+```
+
+Release builds get v1 and v2 signatures, as Meta asks for Quest builds. The certificate is `CN=Finema, O=Finema` with SHA-256 digest `fd42d46c0351cfb085747bb40a1356c700c17390246fd8ea10b8916a88715873`. Every store update must use this key. Keep an offline backup of the keystore and its password. A lost key means a new app listing.
+
+A signed build does not upgrade a debug install. Uninstall the debug build first. This clears local profiles and preferences.
+
+## Upload to a Meta release channel
+
+Use Meta's [Platform Utility](https://developers.meta.com/horizon/resources/publish-reference-platform-command-line-utility/). Take the app secret from the dashboard's API tab and keep it out of shell history.
+
+```sh
+ovr-platform-util upload-quest-build --app-id 1520916067771856 --app-secret "$FINEMA_APP_SECRET" \
+  --apk app/build/outputs/apk/release/app-release.apk --channel alpha --age-group TEENS_AND_ADULTS \
+  --notes "0.2.0-rc1"
+```
+
+Each upload needs a higher `versionCode` than the last one in that app.
 
 ## Before publishing
 
 1. Review the native sources, build flags, licences and notices against the inventories. The [mpv binding](https://github.com/abdallahmehiz/mpv-android/tree/96c3507c5fc8eedbf5fff458101cad794392eca7) is version 0.1.12. Its original [FFmpeg build](https://github.com/abdallahmehiz/mpv-android/blob/96c3507c5fc8eedbf5fff458101cad794392eca7/buildscripts/scripts/ffmpeg.sh) enables GPL and version 3. The binding's metadata alone cannot establish clearance for the bundled libraries.
 2. Confirm redistribution compatibility with Meta Spatial SDK 0.15.0 and the other runtime components. Assemble the matching source, build instructions and third-party notices and record clearance for this exact candidate. The inventories only identify files.
 3. Verify the new features on a Quest 3. Keep the original [playback results](quest-playback.md) separate from candidate results. Record startup, head tracking, sound sync, HDR output, album transitions, group recovery and Orbit performance.
-4. After clearance, sign the release with the project's retained signing key. Keep the keystore and credentials outside the repository. Verify the signature, hash the signed file and check an install and upgrade on the target headset. A debug install with a different signing identity will not upgrade in place. Removing the app clears local profiles and preferences.
+4. After clearance, build the signed release and run `check_release.py`, which refuses any other key. Then check an install and upgrade on the target headset. A debug install with a different signing identity will not upgrade in place. Removing the app clears local profiles and preferences.
 
 ## Channel and timing check
 
