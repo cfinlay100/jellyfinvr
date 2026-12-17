@@ -39,7 +39,7 @@ def session(server, username, reference, remux):
         client.request("POST", url.path.rstrip("/") + "/Users/AuthenticateByName",
                        json.dumps({"Username": username, "Pw": getpass.getpass("Jellyfin password: ")}),
                        {"Content-Type": "application/json",
-                        "Authorization": 'MediaBrowser Client="JellyfinVR", Device="Quest", DeviceId="quest-spike", Version="0.1"'})
+                        "Authorization": 'MediaBrowser Client="Finema", Device="Quest", DeviceId="quest-spike", Version="0.1"'})
         response = client.getresponse()
         if response.status != 200:
             raise SystemExit(f"Sign-in failed (HTTP {response.status})")

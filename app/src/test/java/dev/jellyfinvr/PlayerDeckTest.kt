@@ -31,7 +31,15 @@ class PlayerDeckTest {
     private val main = shadowOf(Looper.getMainLooper())
     private val changes = mutableListOf<Boolean>()
     private var left = false
-    private val screen = TextView(activity).apply { text = "Viewing presets" }
+    private var layout = ScreenLayout()
+    private val adjustments = ScreenAdjustments(activity,
+        { layout = layout.copy(size = it) },
+        { layout = layout.copy(distance = it) },
+        { layout = layout.copy(elevation = it) })
+    private val screen = ScreenPages(activity) {}.apply {
+        get(ScreenTab.SIZE).addView(adjustments)
+        adjustments.display(layout)
+    }
     private val room = HouseLights(activity, 65) {}
     private val deck = PlayerDeck(activity, playback, screen, room, { changes.add(it) }, {}) { left = true }
     private val frame = FrameLayout(activity).apply { addView(deck, FrameLayout.LayoutParams(-1, -2)) }
@@ -53,17 +61,48 @@ class PlayerDeckTest {
         main.idle()
     }
 
-    @Test fun compactKeepsTransportAndPagesReachable() {
-        assertEquals(listOf("Back", "Hide", "−10 s", "Play", "+10 s", "Audio", "Subtitles", "More"), visible().map { it.label() })
+    @Test fun cinemaShortcutGoesStraightBackToTheFilm() {
+        tap("Cinema")
+        assertTrue(room.isShown)
+        assertFalse("Settings menu" in visible().map { it.label() })
+        deck.goBack()
+        assertFalse(room.isShown)
+        assertFalse(left)
+        tap("Cinema")
+        tap("Close settings")
+        assertTrue("More" in visible().map { it.label() })
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun sizingShowsOnlyItsOwnAdjustmentsAndReflectsTheActualZoom() {
         tap("More")
-        tap("Audio")
-        tap("Picture")
-        assertTrue(playback.picture.isShown)
+        tap("Screen")
+        snapshot("screen-sizing")
+        assertTrue(deck.height < 600)
+        tap("Increase Size")
+        tap("Decrease Distance")
+        tap("Increase Tilt")
+        assertEquals(ScreenLayout(size = 1.05f, distance = 2.75f, elevation = 5f), layout)
+        adjustments.display(layout.copy(size = 1.23f))
+        assertTrue("123%" in texts())
+        assertEquals(1.05f, layout.size, 0.001f)
+        tap("Presets")
+        assertFalse(adjustments.isShown)
+        tap("Size & tilt")
+        assertTrue(adjustments.isShown)
+    }
+
+    @Test fun compactKeepsTransportAndPagesReachable() {
+        assertEquals(listOf("Back", "Hide", "Cinema", "−10 s", "Play", "+10 s", "Audio", "Subtitles", "More"), visible().map { it.label() })
+        tap("More")
+        assertFalse(visible().any { it.label() in listOf("Picture", "Media3", "mpv") })
         tap("Sound")
         assertTrue(playback.listening.isShown)
         assertFalse(playback.picture.isShown)
+        tap("Settings menu")
         tap("Cinema")
         assertTrue(room.isShown)
+        tap("Settings menu")
         tap("Screen")
         assertTrue(screen.isShown)
         tap("Close settings")
@@ -72,6 +111,47 @@ class PlayerDeckTest {
         assertEquals(listOf(true), changes)
         tap("Back")
         assertTrue(left)
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun libraryHidesPlayerChoiceUntilAdvancedAndRemembersItForTheNextTitle() {
+        val account = Account("http://127.0.0.1:9", "a".repeat(32), "Viewer", "b".repeat(32), "quest")
+        val film = Title("c".repeat(32), "Arrival", "Movie", "", null, 0, 7200000, false, false, "")
+        playback.extras = { _, _ -> PlaybackController.Extras(emptyList(), null) }
+        playback.openTitle(account, film, false)
+        fun labels() = visible().map { it.label() }
+        tap("More")
+        snapshot("library-settings")
+        assertTrue("Sound" in labels() && "Picture" !in labels())
+        tap("Playback")
+        snapshot("library-playback")
+        assertFalse(labels().any { it in listOf("Media3", "mpv", "Compatibility", "Increase Speed", "Back", "Hide") })
+        tap("Speed 1×")
+        assertTrue("Increase Speed" in labels())
+        assertFalse("SyncPlay" in labels())
+        tap("1.5×")
+        snapshot("speed")
+        assertEquals(2, texts().count { it == "1.5×" })
+        tap("Normal")
+        tap("Settings menu")
+        tap("Speed 1×")
+        deck.goBack()
+        assertFalse("Increase Speed" in labels())
+        deck.goBack()
+        tap("Advanced settings")
+        snapshot("advanced")
+        tap("mpv")
+        assertTrue(PlaybackDefaults(activity).alternatePlayer)
+        deck.goBack()
+        assertTrue("Picture" in labels() && "Sound" !in labels())
+        tap("Close settings")
+        playback.openTitle(account, film.copy(id = "d".repeat(32)), false)
+        assertTrue(playback.alternatePlayer)
+        tap("More")
+        tap("Advanced settings")
+        tap("Media3")
+        assertFalse(PlaybackDefaults(activity).alternatePlayer)
+        playback.close()
     }
 
     @Test fun compactTrackButtonsReachTheirChooser() {
@@ -93,7 +173,9 @@ class PlayerDeckTest {
         tap("Subtitles")
         deck.goBack()
         assertTrue(visible().none { it.text == "Done" })
-        assertTrue(visible().any { it.text == "Close settings" })
+        assertTrue(visible().any { it.label() == "Close settings" })
+        deck.goBack()
+        assertTrue(visible().any { it.label() == "Screen" })
         deck.goBack()
         assertFalse(left)
         assertTrue(visible().any { it.label() == "More" })
@@ -220,10 +302,10 @@ class PlayerDeckTest {
         assertNotNull(slider())
         assertTrue("100%" in texts())
         // Still the compact bar: settings stays closed.
-        assertTrue(visible().none { it.text == "Close settings" })
+        assertTrue(visible().none { it.label() == "Close settings" })
         tap("Audio")
         assertNull(slider())
-        assertTrue(visible().any { it.text == "Close settings" })
+        assertTrue(visible().any { it.label() == "Close settings" })
         assertTrue(texts().any { it.startsWith("Start playback to choose an audio track") })
         // Back on the compact bar, the speaker starts with the slider again.
         tap("Close settings")
@@ -318,6 +400,10 @@ class PlayerDeckTest {
         snapshot("settings")
         tap("Sound")
         snapshot("listening")
+        tap("Settings menu")
+        tap("Playback")
+        tap("mpv")
+        tap("Settings menu")
         tap("Picture")
         snapshot("picture")
     }

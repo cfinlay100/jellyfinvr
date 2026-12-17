@@ -161,6 +161,11 @@ class HomePanelTest {
             try {
                 waitFor { find("Play 30-second") != null }
                 snapshot(panel.view, "connect")
+                assertFalse(find("Open playback lab")!!.isShown)
+                find("Developer options")!!.performClick()
+                assertTrue(find("Open playback lab")!!.isShown)
+                find("Hide developer options")!!.performClick()
+                assertFalse(find("Open playback lab")!!.isShown)
                 find("Play 30-second")!!.performClick()
                 assertTrue(demo)
                 val fields = panel.view.descendants().filterIsInstance<EditText>().toList()

@@ -61,6 +61,11 @@ internal class PicturePanel(
 
     private fun render() {
         removeAllViews()
+        if (!mpv) {
+            message("Picture controls need mpv. Choose mpv in Advanced settings to adjust HDR, brightness and colour. " +
+                "Your saved settings will apply automatically.")
+            return
+        }
         val s = settings
         addView(LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -84,10 +89,6 @@ internal class PicturePanel(
             }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 2f))
             tap("Reset", 0.8f, enabled = mpv && !s.isDefault) { update(PictureSettings()) }
         }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        if (!mpv) {
-            message("Picture controls need mpv. Media3 hands decoded frames straight to the headset's " +
-                "compositor, so it can't change tone mapping or colour. Saved settings apply when mpv plays.")
-        }
         message("Tone mapping · HDR only")
         addView(LinearLayout(context).apply {
             ToneCurve.values().forEach { curve ->

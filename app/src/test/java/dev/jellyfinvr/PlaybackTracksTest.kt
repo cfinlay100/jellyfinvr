@@ -150,7 +150,7 @@ class PlaybackTracksTest {
         assertEquals(listOf(500L, 400L), mpv.audioDelays)
         assertTrue(mpv.delays.isEmpty())
         tap("Media3")
-        assertTrue("Audio delay needs mpv" in shown())
+        assertTrue(shown().none { it.contains("Audio delay needs") })
         tap("mpv")
         assertEquals(listOf(400L), engines.last().audioDelays)
         java.io.File(activity.filesDir, "reference.mkv").writeBytes(ByteArray(16))
@@ -251,14 +251,14 @@ class PlaybackTracksTest {
         // Late reports from the closed engine are ignored.
         mpv.onTracks(mpvTracks)
         assertTrue("Reading tracks…" in shown())
-        // Media3 can't shift subtitles, so the delay isn't sent and the chooser says why.
+        // Media3 can't shift subtitles, so the delay isn't sent and the chooser hides delay controls.
         assertEquals(emptyList<Long>(), media3.delays)
         media3.onTracks(TrackList(
             audio = listOf(audio("0:0:1", "en", "audio/ac3", 6, selected = true), audio("1:0:2", "ja", "audio/mp4a-latm", 2)),
             subtitles = listOf(sub("2:0:3", "en", "application/x-subrip", selected = true)),
         ))
         assertEquals(listOf(TrackKind.AUDIO to "1:0:2", TrackKind.SUBTITLE to null), media3.selections)
-        assertTrue("Subtitle delay needs mpv" in shown())
+        assertTrue(shown().none { it.contains("Subtitle delay needs") })
         assertTrue(buttons().any { it.text.toString() == "✓ Off\nNo subtitles" })
 
         // Back on mpv, the delay is applied to the new player as soon as it loads.
@@ -280,6 +280,7 @@ class PlaybackTracksTest {
         engines.last().onTracks(mpvTracks)
         assertEquals(listOf(TrackKind.AUDIO to "2"), engines.last().selections)
         // ...another clip doesn't.
+        controller.lab(demo = false)
         java.io.File(activity.filesDir, "reference.mkv").writeBytes(ByteArray(16))
         tap("Demo")
         tap("mpv")

@@ -130,7 +130,7 @@ internal object PictureShader {
         return """
             //!HOOK OUTPUT
             //!BIND HOOKED
-            //!DESC JellyfinVR picture
+            //!DESC Finema picture
             vec4 hook() {
                 vec4 color = HOOKED_texOff(0);
                 vec3 x = clamp(color.rgb, 0.0, 1.0);

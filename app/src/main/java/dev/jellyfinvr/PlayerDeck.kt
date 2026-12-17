@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
+import android.widget.TextView
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
@@ -27,12 +29,30 @@ internal class PlayerDeck(
         playback.closeVolume()
         collapse(true)
     }
-    private val tabs = LinearLayout(context)
-    private val pages = listOf(playback.controls(), ScrollView(context).apply { addView(screen) },
-        ScrollView(context).apply { addView(cinema) },
-        ScrollView(context).apply { addView(playback.picture) },
-        ScrollView(context).apply { addView(playback.listening) })
-    private val buttons = mutableListOf<Button>()
+    private enum class Page(val label: String) {
+        BAR(""), MENU("Settings"), PLAYBACK("Playback"), SCREEN("Screen"), CINEMA("Cinema"),
+        PICTURE("Picture"), SOUND("Sound"), ADVANCED("Advanced settings")
+    }
+    private var page = Page.BAR
+    private val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+    private val title = TextView(context).apply {
+        typeface = DeckStyle.MEDIUM
+        textSize = 26f
+        setTextColor(DeckStyle.TEXT)
+    }
+    private val menu = LinearLayout(context).apply { orientation = VERTICAL }
+    private val pages = mapOf(
+        Page.PLAYBACK to playback.controls(),
+        Page.SCREEN to ScrollView(context).apply { addView(screen) },
+        Page.CINEMA to ScrollView(context).apply { addView(cinema) },
+        Page.PICTURE to ScrollView(context).apply { addView(playback.picture) },
+        Page.SOUND to ScrollView(context).apply { addView(playback.listening) },
+    )
+    private val up = glyphButton(context, Glyph.BACK, dp(31), DeckStyle.TEXT, DeckStyle.CYAN, dp(6)).apply {
+        contentDescription = "Settings menu"
+        backgroundTintList = theatreTint(DeckStyle.SURFACE)
+        setOnClickListener { if (!playback.dismissPopup()) select(Page.MENU) }
+    }
     private var touching = false
     private var hovering = false
     private var grabbing = false
@@ -43,8 +63,9 @@ internal class PlayerDeck(
 
     private val card = GradientDrawable().apply {
         cornerRadius = dp(34).toFloat()
-        setColor(Color.argb(246, 16, 23, 34))
-        setStroke(dp(2), Color.rgb(56, 84, 108))
+        setColor(DeckStyle.INK)
+        alpha = 248
+        setStroke(dp(1), DeckStyle.TRACK)
     }
 
     override fun onDraw(canvas: android.graphics.Canvas) {
@@ -59,21 +80,22 @@ internal class PlayerDeck(
         orientation = VERTICAL
         setWillNotDraw(false)
         setPadding(dp(24), dp(16), dp(24), dp(18))
-        addView(tabs)
-        listOf("Playback", "Screen", "Cinema", "Picture", "Sound", "Close settings").forEachIndexed { index, label ->
-            val button = Button(context).apply {
-                theatreButton()
-                text = label
-                textSize = 20f
-                isAllCaps = false
-                setTextColor(Color.WHITE)
-                setOnClickListener { select(if (index == pages.size) null else index) }
-            }
-            tabs.addView(button, LayoutParams(0, dp(80), 1f))
-            buttons.add(button)
+        addView(header)
+        header.addView(up, LayoutParams(dp(76), dp(76)))
+        header.addView(title, LayoutParams(0, -2, 1f).apply { leftMargin = dp(12) })
+        header.addView(glyphButton(context, Glyph.CLOSE, dp(30), DeckStyle.TEXT, DeckStyle.CYAN, dp(6)).apply {
+            contentDescription = "Close settings"
+            backgroundTintList = theatreTint(DeckStyle.SURFACE)
+            setOnClickListener { select(Page.BAR) }
+        }, LayoutParams(dp(76), dp(76)))
+        addView(menu)
+        pages.values.forEach { addView(it, LayoutParams(-1, -2)) }
+        playback.onSpeedPicker = { open ->
+            if (page == Page.PLAYBACK) title.text = if (open) "Playback speed" else page.label
         }
-        pages.forEach { addView(it, LayoutParams(-1, -2)) }
-        playback.onMore = { select(0) }
+        playback.onCinema = { select(Page.CINEMA, shortcut = true) }
+        playback.onSettings = { select(Page.MENU) }
+        playback.onMore = { select(Page.PLAYBACK) }
         playback.onBack = back
         playback.onHide = { collapse(true) }
         playback.onAttention = { if (active) collapse(false) }
@@ -81,20 +103,71 @@ internal class PlayerDeck(
             playing = running
             schedule()
         }
-        select(null)
+        select(Page.BAR)
     }
 
-    private fun select(index: Int?) {
-        compact = index == null
-        leaveSettings()
-        tabs.visibility = if (compact) GONE else VISIBLE
-        pages.forEachIndexed { i, page ->
-            page.visibility = if (i == (index ?: 0)) VISIBLE else GONE
-            buttons[i].backgroundTintList = theatreTint(
-                if (i == index) Color.rgb(5, 102, 131) else Color.rgb(32, 46, 65))
+    private fun buildMenu() {
+        menu.removeAllViews()
+        val tiles = LinearLayout(context)
+        menu.addView(tiles)
+        fun tile(page: Page, icon: Int) {
+            val symbol = requireNotNull(context.getDrawable(icon)).mutate().apply {
+                setBounds(0, 0, dp(42), dp(42))
+                setTint(DeckStyle.CYAN)
+            }
+            tiles.addView(Button(context).apply {
+                theatreButton()
+                isAllCaps = false
+                typeface = DeckStyle.MEDIUM
+                textSize = 22f
+                text = page.label
+                setTextColor(DeckStyle.TEXT)
+                backgroundTintList = theatreTint(DeckStyle.SURFACE)
+                setCompoundDrawables(null, symbol, null, null)
+                compoundDrawablePadding = dp(10)
+                setPadding(0, dp(28), 0, dp(20))
+                setOnClickListener { select(page) }
+            }, LayoutParams(0, dp(144), 1f))
         }
-        buttons.last().backgroundTintList = theatreTint(Color.rgb(23, 72, 93))
-        playback.compact(compact)
+        tile(Page.PLAYBACK, R.drawable.menu_playback)
+        tile(Page.SCREEN, R.drawable.menu_screen)
+        tile(Page.CINEMA, R.drawable.menu_cinema)
+        if (playback.alternatePlayer) tile(Page.PICTURE, R.drawable.menu_picture)
+        else tile(Page.SOUND, R.drawable.menu_sound)
+        if (playback.hasTitle) menu.addView(Button(context).apply {
+            theatreButton()
+            text = Page.ADVANCED.label
+            isAllCaps = false
+            textSize = 19f
+            setTextColor(DeckStyle.MUTED)
+            backgroundTintList = theatreTint(Color.TRANSPARENT)
+            setOnClickListener { select(Page.ADVANCED) }
+        }, LayoutParams(-1, dp(74)))
+    }
+
+    private var directCinema = false
+    private fun select(next: Page, shortcut: Boolean = false) {
+        directCinema = shortcut
+        page = next
+        compact = next == Page.BAR
+        leaveSettings()
+        // Close the previous page's temporary lists before reusing its panel.
+        playback.compact(true)
+        playback.showAdvanced(next == Page.ADVANCED)
+        header.visibility = if (compact) GONE else VISIBLE
+        title.text = next.label
+        up.visibility = if (next == Page.MENU || directCinema) GONE else VISIBLE
+        if (next == Page.MENU) buildMenu()
+        menu.visibility = if (next == Page.MENU) VISIBLE else GONE
+        val content = when (next) {
+            Page.BAR, Page.ADVANCED -> Page.PLAYBACK
+            else -> next
+        }
+        pages.forEach { (key, view) ->
+            view.visibility = if (key == content) VISIBLE else GONE
+            if (key == content) view.scrollTo(0, 0)
+        }
+        if (!compact && content == Page.PLAYBACK) playback.compact(false)
         schedule()
     }
 
@@ -102,14 +175,17 @@ internal class PlayerDeck(
         active = true
         touching = false
         hovering = false
-        select(if (lab) 0 else null)
+        select(if (lab) Page.PLAYBACK else Page.BAR)
     }
 
     fun goBack() {
         if (!active) return
         when {
+            directCinema -> select(Page.BAR)
+            page == Page.ADVANCED -> select(Page.MENU)
             playback.dismissPopup() -> schedule()
-            !compact -> select(null)
+            page == Page.MENU -> select(Page.BAR)
+            !compact -> select(Page.MENU)
             else -> playback.onBack()
         }
     }
@@ -157,7 +233,7 @@ internal class PlayerDeck(
 internal fun Button.theatreButton() {
     background = android.graphics.drawable.InsetDrawable(
         GradientDrawable().apply {
-            cornerRadius = 21f * resources.displayMetrics.density
+            cornerRadius = 14f * resources.displayMetrics.density
             setColor(Color.WHITE)
         }, (5 * resources.displayMetrics.density).toInt())
     stateListAnimator = null
@@ -167,5 +243,5 @@ internal fun Button.theatreButton() {
 internal fun theatreTint(color: Int) = ColorStateList(
     arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf(android.R.attr.state_hovered),
         intArrayOf(android.R.attr.state_focused), intArrayOf()),
-    intArrayOf(Color.rgb(9, 105, 147), Color.rgb(31, 107, 148), Color.rgb(43, 78, 113), color),
+    intArrayOf(DeckStyle.CYAN_DEEP, DeckStyle.HOVER, DeckStyle.HOVER, color),
 )

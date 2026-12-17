@@ -101,7 +101,7 @@ class MusicPanelTest {
     }
 
     private fun open(): LibraryPanel =
-        LibraryPanel(activity, account, { _, _ -> }, {}, {}, {}, { _: Context, _: MusicClient -> fake }).also {
+        LibraryPanel(activity, account, { _, _ -> }, {}, {}, { _: Context, _: MusicClient -> fake }).also {
             panel = it
             activity.setContentView(it.view)
         }

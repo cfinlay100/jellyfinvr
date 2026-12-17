@@ -1,0 +1,13 @@
+3ea449b2a919dbdf21d4f70ccf4f07aca700def4cdb0dfdc19359ce3b996a00d upstream https://codeload.github.com/abdallahmehiz/mpv-android/tar.gz/96c3507c5fc8eedbf5fff458101cad794392eca7
+4ac09a40b68b0d5328c195b264ed92021d821bfc26dfba80c3be25c47aec2e3a ffmpeg https://ffmpeg.org/releases/ffmpeg-8.0.4.tar.xz
+ee21092a5ee427353392360929dc64645c54479aefdb5babc5cfbb5fad626209 mpv https://codeload.github.com/mpv-player/mpv/tar.gz/refs/tags/v0.41.0
+2fc0810b4cdf72784b3c107827ff10b1d83ec709a1ec1fbdbc6a932daf65ead6 dav1d https://codeload.github.com/videolan/dav1d/tar.gz/refs/tags/1.5.2
+c287d180d93dc9c9021872574b618ac49027e84cc90e1289318b1ee68bb42251 libass https://codeload.github.com/libass/libass/tar.gz/refs/tags/0.17.4
+716954501d9b76e6906fddda66febc5886493d0673dd265ec1e6e52f4e5cd7c6 libplacebo https://codeload.github.com/haasn/libplacebo/tar.gz/refs/tags/v7.351.0
+5a1d187a33daa58fcee2ad77f0eb9d136dd6fa4096239199ba31e850d397e8a8 fribidi https://codeload.github.com/fribidi/fribidi/tar.gz/refs/tags/v1.0.16
+f63fc519f150465bd0bdafcdf3d0e9c23474f4c474171cd515ea1b3a72c081fb harfbuzz https://codeload.github.com/harfbuzz/harfbuzz/tar.gz/refs/tags/12.2.0
+cc4de0099cf7ff05005ceabff4afed4c582a736abc38033e70fdac86335ce93f unibreak https://github.com/adah1972/libunibreak/releases/download/libunibreak_6_1/libunibreak-6.1.tar.gz
+44bd69d1f0750603410cfd4f26f1c5523c5a3a087a2dfa8639b757dc7c6677be freetype2 https://codeload.github.com/freetype/freetype/tar.gz/refs/tags/VER-2-14-1
+a2c9ae7b770da34860050c309f903221c67830c86e4a7e760692b803df95143a libxml2 https://download.gnome.org/sources/libxml2/2.13/libxml2-2.13.9.tar.xz
+44f06f9195427c7017f5028d0894f57eb216b0a8f7c4eda7ce883732aeb2d0fc glad https://codeload.github.com/Dav1dde/glad/tar.gz/refs/tags/v2.0.8
+e14a33089712b681d74d94e2a11362643bd7d769ae8f7e7caefe955f57f7eacd fast_float https://codeload.github.com/fastfloat/fast_float/tar.gz/refs/tags/v8.0.2

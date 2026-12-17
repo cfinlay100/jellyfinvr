@@ -183,8 +183,11 @@ class SyncPlaybackTest {
         engine.onTime(11_100, 3_600_000, false)
         tapPlay()
         settle { "Pause" in group.calls }
-        tap("Faster")
+        tap("SyncPlay ✓")
+        tap("Speed 1×")
+        tap("+")
         assertTrue(shown().contains("SyncPlay groups play at normal speed."))
+        assertTrue(controller.dismissPopup())
         views().filterIsInstance<Button>().single { it.isShown && it.contentDescription?.startsWith("−") == true }.performClick()
         idle()
         settle { group.calls.any { it.startsWith("Seek") } }

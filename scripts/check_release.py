@@ -13,7 +13,7 @@ def check_manifest(badging):
     required = (
         "package: name='dev.jellyfinvr'",
         "launchable-activity: name='dev.jellyfinvr.QuestActivity'",
-        "application: label='JellyfinVR' icon='res/",
+        "application: label='Finema' icon='res/",
         "native-code: 'arm64-v8a'",
     )
     for marker in required:
@@ -32,7 +32,14 @@ def inventory(apk):
         for lib in ("libmpv.so", "libavcodec.so", "libMetaSpatialSDK.so", "libopenxr_loader.so"):
             if "lib/arm64-v8a/" + lib not in files:
                 raise ValueError(f"Missing {lib}")
-        return [f"{hashlib.sha256(archive.read(name)).hexdigest()}  {name}" for name in files]
+        rows = []
+        for name in files:
+            data = archive.read(name)
+            if b"--enable-gpl" in data or b"--enable-nonfree" in data:
+                raise ValueError(f"Restricted native build flag in {name}. Rebuild with -PsourcePlayer=true")
+            rows.append(f"{hashlib.sha256(data).hexdigest()}  {name}")
+        return rows
+
 
 
 def main():

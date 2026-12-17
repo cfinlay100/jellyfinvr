@@ -103,9 +103,7 @@ class PicturePanelTest {
         panel.bind("film-a")
         panel.mpv = false
         assertTrue(texts().any { it.startsWith("Picture controls need mpv.") })
-        assertFalse(button("More exposure").isEnabled)
-        button("More exposure").performClick()
-        button("Clip").performClick()
+        assertTrue(views().none { it is Button })
         assertEquals(PictureSettings(), panel.settings)
 
         panel.mpv = true

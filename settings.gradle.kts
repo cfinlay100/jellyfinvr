@@ -11,5 +11,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "JellyfinVR"
+rootProject.name = "Finema"
 include(":app")

@@ -42,17 +42,16 @@ class LibraryPanel(
     private val account: Account,
     private val onPlay: (Title, Boolean) -> Unit,
     private val onAccounts: () -> Unit,
-    private val onLab: () -> Unit,
     private val onExpired: () -> Unit = onAccounts,
     private val musicPlayer: (Context, MusicClient) -> MusicPlayback = ::Media3MusicPlayer,
 ) {
-  private val midnight = Color.rgb(10, 18, 31)
-  private val surface = Color.rgb(19, 32, 49)
-  private val raised = Color.rgb(29, 46, 65)
-  private val aqua = Color.rgb(93, 211, 255)
-  private val ink = Color.rgb(236, 246, 250)
-  private val muted = Color.rgb(164, 186, 203)
-  private val warning = Color.rgb(255, 184, 160)
+  private val midnight = DeckStyle.INK
+  private val surface = DeckStyle.PANEL
+  private val raised = DeckStyle.SURFACE
+  private val aqua = DeckStyle.CYAN
+  private val ink = DeckStyle.TEXT
+  private val muted = DeckStyle.MUTED
+  private val warning = DeckStyle.WARNING
   private val main = Handler(Looper.getMainLooper())
   private val client = JellyfinClient(account.server, account.deviceId)
   /** Null when the account can't be used for music; Music then stays hidden. */
@@ -250,16 +249,35 @@ class LibraryPanel(
     root.removeAllViews()
   }
 
+  private fun railIcon(section: String) = when (section) {
+    "home" -> R.drawable.rail_home
+    "resume" -> R.drawable.rail_resume
+    "next" -> R.drawable.rail_next
+    "latest" -> R.drawable.rail_latest
+    "movies" -> R.drawable.rail_movies
+    "series" -> R.drawable.rail_series
+    "collections" -> R.drawable.rail_collections
+    "playlists" -> R.drawable.rail_playlists
+    "music" -> R.drawable.rail_music
+    "favorites" -> R.drawable.rail_favorites
+    "search" -> R.drawable.rail_search
+    else -> 0
+  }
+
   private fun buildRail() {
     val rail = column().apply {
-      background = shape(Color.rgb(14, 25, 41), 0)
+      background = shape(surface, 0)
       setPadding(dp(18), dp(22), dp(18), dp(18))
     }
-    root.addView(rail, LinearLayout.LayoutParams(dp(216), ViewGroup.LayoutParams.MATCH_PARENT))
-    rail.addView(label("JELLYFIN", 22, ink, true))
-    rail.addView(label("Q U E S T   C I N E M A", 10, aqua, true).apply {
-      letterSpacing = .16f
-    }, linear(-1, 24))
+    root.addView(rail, LinearLayout.LayoutParams(dp(236), ViewGroup.LayoutParams.MATCH_PARENT))
+    rail.addView(row().apply {
+      addView(ImageView(context).apply {
+        setImageResource(R.drawable.launcher_visor)
+        scaleX = 1.5f
+        scaleY = 1.5f
+      }, linear(54, 54))
+      addView(label("Finema", 24, ink, true), linear(-2, -2).apply { leftMargin = dp(8) })
+    })
     rail.addView(space(8))
     val navScroll = ScrollView(context).apply { isVerticalScrollBarEnabled = false }
     val nav = column()
@@ -269,16 +287,15 @@ class LibraryPanel(
       val item = button(title) { navigate(section, title) }.apply {
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
         textSize = 16f
-        setPadding(dp(14), 0, dp(6), 0)
+        setPadding(dp(10), 0, dp(4), 0)
+        setCompoundDrawablesRelativeWithIntrinsicBounds(railIcon(section), 0, 0, 0)
+        compoundDrawablePadding = dp(11)
       }
       navButtons[section] = item
       item.tag = "nav:$section"
       if (section == "music") item.visibility = View.GONE
       nav.addView(item, linear(-1, 42).apply { bottomMargin = dp(5) })
     }
-    rail.addView(button("Playback lab", false) { if (!closed) onLab() }.apply { tag = "rail:lab" }, linear(-1, 44).apply {
-      topMargin = dp(8)
-    })
     rail.addView(button("${account.name}  ·  Accounts", false) {
       if (!closed) onAccounts()
     }.apply { textSize = 14f; tag = "rail:accounts" }, linear(-1, 44).apply { topMargin = dp(8) })
@@ -306,7 +323,7 @@ class LibraryPanel(
     search.isSingleLine = true
     search.imeOptions = EditorInfo.IME_ACTION_SEARCH
     search.inputType = android.text.InputType.TYPE_CLASS_TEXT
-    search.background = shape(surface, 12, Color.rgb(57, 83, 104))
+    search.background = shape(surface, 12, DeckStyle.TRACK)
     search.setPadding(dp(16), 0, dp(16), 0)
     search.setOnEditorActionListener { _, action, event ->
       if (action == EditorInfo.IME_ACTION_SEARCH ||
@@ -476,7 +493,7 @@ class LibraryPanel(
     tracks.forEachIndexed { index, track ->
       val current = track.id == playing
       val line = row().apply {
-        background = interactive(if (current) Color.rgb(23, 65, 87) else surface)
+        background = interactive(if (current) DeckStyle.SELECTED else surface)
         setPadding(dp(16), 0, dp(18), 0)
         isFocusable = true
         isClickable = true
@@ -599,8 +616,9 @@ class LibraryPanel(
     val active = history.firstOrNull()?.section ?: location.section
     navButtons.forEach { (section, button) ->
       val chosen = section == active
-      button.background = interactive(if (chosen) Color.rgb(23, 65, 87) else Color.TRANSPARENT)
+      button.background = interactive(if (chosen) DeckStyle.SELECTED else Color.TRANSPARENT)
       button.setTextColor(if (chosen) aqua else muted)
+      button.compoundDrawableTintList = button.textColors
       button.isSelected = chosen
     }
   }
@@ -804,7 +822,7 @@ class LibraryPanel(
     top.addView(label(shelf.title, 21, ink, true), LinearLayout.LayoutParams(0, -2, 1f))
     if (SECTIONS.any { it.first == shelf.section }) top.addView(button("See all  ›") {
       navigate(shelf.section, SECTIONS.first { it.first == shelf.section }.second)
-    }.apply { textSize = 14f; tag = "more:${shelf.section}" }, linear(112, 40))
+    }.apply { textSize = 16f; setTextColor(aqua); background = interactive(Color.TRANSPARENT); tag = "more:${shelf.section}" }, linear(112, 40))
     container.addView(top, linear(-1, 44))
     when (shelf.state) {
       SHELF_LOADING -> container.addView(label("Loading ${shelf.title.lowercase()}…", 16, muted).apply {
@@ -826,7 +844,7 @@ class LibraryPanel(
         val height = if (playable) 164 else SHELF_ART + 84
         shelf.items.forEachIndexed { index, title ->
           val view = if (playable) watchCard(title) else card(title, SHELF_ART, 0)
-          cards.addView(view, linear(if (playable) 452 else SHELF_WIDTH, height).apply {
+          cards.addView(view, linear(if (playable) 447 else SHELF_WIDTH, height).apply {
             if (index > 0) leftMargin = dp(14)
           })
         }
@@ -843,7 +861,7 @@ class LibraryPanel(
     val action = if (container) "Browse" else if (resume) "Resume" else "Play"
     val card = row().apply {
       background = interactive(surface)
-      setPadding(dp(10), dp(10), dp(18), dp(10))
+      setPadding(dp(4), dp(4), dp(18), dp(4))
       isFocusable = true
       tag = "title:${title.id}"
       contentDescription = "$action ${title.name}"
@@ -854,8 +872,9 @@ class LibraryPanel(
       }
     }
     val (art, image, placeholder) = artwork(title, 10, compact = true)
-    card.addView(art, linear(96, 144))
+    card.addView(art, linear(104, 156))
     loadPoster(image, placeholder, title, wide = false)
+    card.gravity = Gravity.CENTER_VERTICAL
     val info = column()
     card.addView(info, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(18) })
     info.addView(label(title.name, 22, ink, true).apply {
@@ -877,8 +896,8 @@ class LibraryPanel(
     info.addView(actions, linear(-1, 52).apply { topMargin = dp(12) })
     actions.addView(label(action, 16, midnight, true).apply {
       gravity = Gravity.CENTER
-      background = shape(aqua, 12)
-    }, linear(132, 50))
+      background = shape(aqua, 25)
+    }, linear(118, 46))
     val remaining = title.durationMs - title.resumeMs
     val caption = when {
       resume && remaining > 0 -> duration(remaining) + " left"
@@ -951,7 +970,7 @@ class LibraryPanel(
       setMargins(dp(6), dp(6), dp(6), 0)
     })
     if (title.resumeMs > 0 && title.durationMs > 0) {
-      val track = LinearLayout(context).apply { setBackgroundColor(Color.rgb(55, 73, 88)) }
+      val track = LinearLayout(context).apply { setBackgroundColor(DeckStyle.TRACK) }
       val fraction = (title.resumeMs.toDouble() / title.durationMs).coerceIn(.01, .99).toFloat()
       track.addView(View(context).apply { setBackgroundColor(aqua) }, LinearLayout.LayoutParams(0, -1, fraction))
       track.addView(View(context), LinearLayout.LayoutParams(0, -1, 1f - fraction))
@@ -1364,13 +1383,13 @@ class LibraryPanel(
     textSize = size.toFloat()
     setTextColor(color)
     includeFontPadding = false
-    if (bold) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    if (bold) typeface = DeckStyle.MEDIUM
   }
   private fun button(value: String, primary: Boolean = false, action: () -> Unit) = Button(context).apply {
     text = value
     textSize = 16f
     isAllCaps = false
-    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    typeface = DeckStyle.MEDIUM
     setTextColor(if (primary) midnight else ink)
     background = interactive(if (primary) aqua else raised)
     minWidth = 0
@@ -1391,9 +1410,9 @@ class LibraryPanel(
   private fun interactive(color: Int) = StateListDrawable().apply {
     addState(intArrayOf(-android.R.attr.state_enabled), shape(Color.rgb(30, 41, 53), 12))
     addState(intArrayOf(android.R.attr.state_pressed), shape(
-        if (color == aqua) Color.rgb(151, 247, 229) else Color.rgb(55, 115, 119), 12, aqua))
+        if (color == aqua) DeckStyle.CYAN_BRIGHT else DeckStyle.HOVER, 12, aqua))
     addState(intArrayOf(android.R.attr.state_focused), shape(color, 12, aqua))
-    addState(intArrayOf(android.R.attr.state_hovered), shape(color, 12, aqua))
+    addState(intArrayOf(android.R.attr.state_hovered), shape(if (color == aqua) DeckStyle.CYAN_BRIGHT else DeckStyle.HOVER, 12, aqua))
     addState(intArrayOf(), shape(color, 12))
   }
   private fun duration(ms: Long): String {
@@ -1410,8 +1429,8 @@ class LibraryPanel(
   private companion object {
     const val PAGE_SIZE = 24
     const val SHELF_SIZE = 12
-    const val SHELF_WIDTH = 172
-    const val SHELF_ART = 246
+    const val SHELF_WIDTH = 186
+    const val SHELF_ART = 260
     const val SHELF_LOADING = 0
     const val SHELF_READY = 1
     const val SHELF_FAILED = 2

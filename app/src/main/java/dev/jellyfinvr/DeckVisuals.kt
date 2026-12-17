@@ -15,18 +15,21 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.widget.Button
 
-/** Colours and type shared by the transport, timeline and track chooser. */
+/** Colours and type shared by the library, sign-in and player. */
 internal object DeckStyle {
-    val CYAN = Color.rgb(64, 224, 255)
+    val CYAN = Color.rgb(104, 222, 245)
     val CYAN_BRIGHT = Color.rgb(156, 241, 255)
     val CYAN_PRESSED = Color.rgb(34, 186, 222)
     /** Fill for a chosen option; white text stays readable on it. */
-    val CYAN_DEEP = Color.rgb(11, 96, 117)
-    val INK = Color.rgb(16, 23, 34)
-    val SURFACE = Color.rgb(28, 39, 56)
-    val TRACK = Color.rgb(46, 60, 81)
+    val CYAN_DEEP = Color.rgb(57, 76, 137)
+    val INK = Color.rgb(12, 15, 26)
+    val SURFACE = Color.rgb(33, 40, 60)
+    val TRACK = Color.rgb(61, 72, 99)
     val TEXT = Color.rgb(236, 243, 250)
-    val MUTED = Color.rgb(146, 164, 186)
+    val MUTED = Color.rgb(167, 180, 205)
+    val PANEL = Color.rgb(22, 28, 45)
+    val SELECTED = Color.rgb(35, 51, 81)
+    val HOVER = Color.rgb(49, 72, 111)
     val WARNING = Color.rgb(255, 196, 92)
 
     val MEDIUM: Typeface by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
@@ -43,7 +46,7 @@ internal object DeckStyle {
 internal enum class Glyph(val label: String) {
     PLAY("Play"), PAUSE("Pause"), REPLAY("Replay"),
     REWIND("−10 s"), FORWARD("+10 s"),
-    BACK("Back"), HIDE("Hide"), SETTINGS("More"),
+    BACK("Back"), HIDE("Hide"), CINEMA("Cinema"), SETTINGS("More"),
     AUDIO("Audio"), SUBTITLES("Subtitles"),
     CLOSE("Close volume"),
 }
@@ -132,6 +135,12 @@ internal class GlyphDrawable(
             Glyph.HIDE -> {
                 polyline(canvas, 6f, 8f, 12f, 14f, 18f, 8f)
                 canvas.drawLine(6f, 18.5f, 18f, 18.5f, line)
+            }
+            Glyph.CINEMA -> {
+                canvas.drawRoundRect(2f, 3f, 22f, 14f, 1.5f, 1.5f, line)
+                for (x in listOf(5f, 12f, 19f)) {
+                    canvas.drawRoundRect(x - 2.5f, 16.5f, x + 2.5f, 21f, 1.5f, 1.5f, solid)
+                }
             }
             Glyph.SETTINGS -> {
                 line.strokeWidth = 2.6f

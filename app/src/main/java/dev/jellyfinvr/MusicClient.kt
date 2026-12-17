@@ -48,7 +48,7 @@ class MusicClient(private val account: Account) {
 
     /** The Authorization header for this account. Keep it out of logs and URLs. */
     internal val authorization: String =
-        """MediaBrowser Client="JellyfinVR", Device="Quest", DeviceId="${account.deviceId}", Version="${BuildConfig.VERSION_NAME}", Token="${account.token}""""
+        """MediaBrowser Client="Finema", Device="Quest", DeviceId="${account.deviceId}", Version="${BuildConfig.VERSION_NAME}", Token="${account.token}""""
 
     /** True when one of the user's libraries is a music library. */
     fun hasMusic(): Boolean {

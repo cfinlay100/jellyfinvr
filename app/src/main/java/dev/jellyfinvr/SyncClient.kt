@@ -52,7 +52,7 @@ internal class SyncClient(
         require(account.userId.matches(ID)) { "Invalid user" }
         base = normalized
         userId = account.userId
-        auth = """MediaBrowser Client="JellyfinVR", Device="Quest", DeviceId="${account.deviceId}", Version="${BuildConfig.VERSION_NAME}", Token="${account.token}""""
+        auth = """MediaBrowser Client="Finema", Device="Quest", DeviceId="${account.deviceId}", Version="${BuildConfig.VERSION_NAME}", Token="${account.token}""""
     }
 
     private val http = OkHttpClient.Builder()

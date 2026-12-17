@@ -7,7 +7,21 @@ plugins {
     id("com.meta.spatial.plugin") version "0.15.0"
 }
 
+// Explicit opt-in while the replacement runtime is undergoing device testing.
+val sourcePlayer = providers.gradleProperty("sourcePlayer").map(String::toBooleanStrict).orElse(false).get()
+val playerDir = rootProject.file("build/native/out")
+
 android {
+    if (sourcePlayer) {
+        check(playerDir.resolve("jniLibs/arm64-v8a/libplayer.so").isFile) {
+            "Build the arm64 player with scripts/native/build.sh first"
+        }
+        sourceSets.getByName("main") {
+            java.srcDir(playerDir.resolve("java"))
+            jniLibs.srcDir(playerDir.resolve("jniLibs"))
+            assets.srcDir(playerDir.resolve("assets"))
+        }
+    }
     buildFeatures { buildConfig = true }
     testOptions {
         unitTests.isIncludeAndroidResources = true
@@ -33,7 +47,7 @@ android {
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.meta.spatial:meta-spatial-sdk-isdk:0.15.0")
-    implementation("io.github.abdallahmehiz:mpv-android-lib:0.1.12")
+    if (!sourcePlayer) implementation("io.github.abdallahmehiz:mpv-android-lib:0.1.12")
     implementation("com.meta.spatial:meta-spatial-sdk:0.15.0")
     implementation("com.meta.spatial:meta-spatial-sdk-vr:0.15.0")
     implementation("com.meta.spatial:meta-spatial-sdk-toolkit:0.15.0")

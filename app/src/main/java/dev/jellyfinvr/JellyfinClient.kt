@@ -581,7 +581,7 @@ class JellyfinClient(server: String, val deviceId: String) {
 
     private fun authorization(device: String, token: String?): String {
         val token = if (token == null) "" else """, Token="$token""""
-        return """MediaBrowser Client="JellyfinVR", Device="Quest", DeviceId="$device", Version="$VERSION"$token"""
+        return """MediaBrowser Client="Finema", Device="Quest", DeviceId="$device", Version="$VERSION"$token"""
     }
 
     private fun account(json: JSONObject): Account {

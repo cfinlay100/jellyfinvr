@@ -206,7 +206,7 @@ class ProgressReporter(
             val item = itemId.replace("-", "")
             if (!hex.matches(item)) return null
             if (!safe.matches(account.token) || !safe.matches(account.deviceId)) return null
-            val auth = """MediaBrowser Client="JellyfinVR", Device="Quest", DeviceId="${account.deviceId}", Version="${BuildConfig.VERSION_NAME}", Token="${account.token}""""
+            val auth = """MediaBrowser Client="Finema", Device="Quest", DeviceId="${account.deviceId}", Version="${BuildConfig.VERSION_NAME}", Token="${account.token}""""
             return Target(base, auth, item)
         }
     }

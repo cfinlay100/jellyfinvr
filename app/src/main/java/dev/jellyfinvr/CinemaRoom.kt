@@ -28,7 +28,8 @@ internal data class Rgb(val r: Float, val g: Float, val b: Float) {
  * One box of the room, coloured for the current house lights. [min] and [max] bound the box before
  * it is turned by [roll] degrees about the z axis through its centre; only flat wall ornament rolls.
  */
-internal data class CinemaPart(val name: String, val min: P3, val max: P3, val color: Rgb, val roll: Float = 0f) {
+internal data class CinemaPart(val name: String, val min: P3, val max: P3, val color: Rgb, val roll: Float = 0f,
+    val skin: Skin? = null, val gain: Float = 1f, val radius: Float = 0f) {
     val centre get() = (min + max) * 0.5f
     val half get() = (max - min) * 0.5f
 
@@ -44,7 +45,7 @@ internal data class CinemaPart(val name: String, val min: P3, val max: P3, val c
         }
 
     /** Same box, place and turn: only the colour may differ, so the part can be repainted in place. */
-    fun sameShape(o: CinemaPart) = name == o.name && min == o.min && max == o.max && roll == o.roll
+    fun sameShape(o: CinemaPart) = name == o.name && min == o.min && max == o.max && roll == o.roll && skin == o.skin && radius == o.radius
 }
 
 /** How a box gets its colour, since the headset draws every part unlit. */
@@ -87,7 +88,7 @@ internal data class RoomBounds(
 )
 
 /**
- * An original 1920s picture palace, built from plain boxes and fitted around the current screen.
+ * A 1920s picture palace fitted around the current screen. Relief and upholstery stay inside the layout bounds.
  *
  * The viewer sits in the front row of a loge between plush velvet seats, looking over a low brass
  * parapet to a row of stalls and the stage. Red velvet curtains are drawn back inside a stepped gold
@@ -158,7 +159,6 @@ internal object CinemaRoom {
     // Walls and ceiling.
     private const val BAY = 1.8f
     private const val MAX_BAYS = 4
-    private const val SCONCE_HEIGHT = 1.85f
     /** Sconces stay this far behind the front wall, towards the edge of vision while watching. */
     private const val SCONCE_FRONT_CLEARANCE = 1.0f
     private const val MAX_SCONCES_PER_WALL = 2
@@ -279,7 +279,38 @@ internal object CinemaRoom {
                         lit(f.albedo.b, FILL_TINT.b, LAMP_TINT.b))
                 }
             }
-            CinemaPart(piece.name, piece.min, piece.max, color.clamped(), piece.roll)
+            val name = piece.name
+            val skin = when {
+                name.startsWith("panel ") && !name.startsWith("panel frame") -> Skin.TAPESTRY
+                name.startsWith("curtain ") || name.startsWith("portiere ") -> Skin.DRAPE
+                name == "valance" || name.startsWith("swag ") -> Skin.VALANCE
+                name == "ceiling" -> Skin.CEILING
+                name == "floor" || name == "loge" -> Skin.CARPET
+                name == "surround top" || name == "band 1 top" -> Skin.FRIEZE
+                name.startsWith("surround ") -> Skin.DRAPE
+                name == "back panel" -> Skin.BACK
+                name.startsWith("wainscot ") -> Skin.WOOD
+                name.startsWith("pilaster ") || name.startsWith("band 0 ") && !name.endsWith("top") -> Skin.BRASS
+                name.startsWith("seat back ") || name.startsWith("stalls back ") -> Skin.SEAT
+                else -> null
+            }
+            val radius = when {
+                skin == Skin.SEAT || name.startsWith("seat cushion") -> .075f
+                name.startsWith("seat top") || name.startsWith("arm ") -> .025f
+                name.startsWith("sconce ") || name.startsWith("torch ") -> .035f
+                name.startsWith("star ") || name.startsWith("band ") || name.startsWith("parapet rail") -> .014f
+                name.startsWith("medallion") -> .08f
+                else -> 0f
+            }
+            val gain = when (skin) {
+                Skin.CEILING -> .04f + .62f * t
+                Skin.FRIEZE, Skin.BACK -> .035f + .55f * t
+                Skin.CARPET, Skin.WOOD -> .06f + .82f * t
+                Skin.SEAT -> .06f + .8f * t
+                null -> 1f
+                else -> .07f + .93f * t
+            }
+            CinemaPart(name, piece.min, piece.max, color.clamped(), piece.roll, skin, gain, radius)
         }
     }
 
@@ -351,7 +382,7 @@ internal object CinemaRoom {
             for (i in 0 until FOLDS) {
                 val lit = i % 2 == 0
                 onFront("curtain ${tag(side)}.$i", side * (w0 + i * foldWidth), side * (w0 + (i + 1) * foldWidth),
-                    stageTop, yi, if (lit) 0.09f else 0.05f, Matte(if (lit) VELVET else VELVET_FOLD))
+                    stageTop, yi, 0.09f, Matte(if (lit) VELVET else VELVET_FOLD))
             }
             val tie = stageTop + 0.36f * (t0 - stageTop)
             onFront("tieback ${tag(side)}", side * (w0 - 0.02f), side * xi, tie, tie + 0.06f, 0.1f, Matte(GOLD))
@@ -437,7 +468,7 @@ internal object CinemaRoom {
         val panelBottom = dado + 0.25f
         val panelTop = frieze - 0.25f
         val bayCentres = (0 until bays).map { z0 + (it + 0.5f) * bay }
-        val lampY = min(b.platform + SCONCE_HEIGHT, panelTop - 0.6f)
+        val lampY = panelBottom + .24f * (panelTop - panelBottom)
         val sconces = bayCentres.filter { it < f - SCONCE_FRONT_CLEARANCE }.takeLast(MAX_SCONCES_PER_WALL)
         for (side in SIDES) {
             for (i in 1 until bays) {
@@ -453,10 +484,7 @@ internal object CinemaRoom {
             for ((i, zc) in sconces.withIndex()) {
                 val id = "${tag(side)}.$i"
                 val face = 0.035f
-                onSide(side, "glow $id.0", zc - 0.45f, zc + 0.45f, max(panelBottom, lampY - 0.3f), min(panelTop, lampY + 1.0f),
-                    face + 0.003f, Matte(DAMASK, boost = 0.3f))
-                onSide(side, "glow $id.1", zc - 0.22f, zc + 0.22f, max(panelBottom, lampY - 0.12f), min(panelTop, lampY + 0.6f),
-                    face + 0.006f, Matte(DAMASK, boost = 0.75f))
+                // Light falloff is baked into the tapestry behind each fixture.
                 onSide(side, "sconce plate $id", zc - 0.09f, zc + 0.09f, lampY - 0.4f, lampY + 0.12f, face + 0.03f, Matte(BRASS))
                 for (tier in 0..2) {
                     val half = 0.05f + 0.045f * tier
@@ -495,7 +523,7 @@ internal object CinemaRoom {
         for (side in SIDES) light(P3(side * fx, coveY, fz0), P3(side * fx, coveY, fz1), strength = 0.5f, reach = 0.7f)
 
         val mz = (fz0 + fz1) / 2
-        val medallion = listOf(Triple(0.7f, 0.06f, GOLD), Triple(0.38f, 0.12f, BRONZE))
+        val medallion = listOf(Triple(0.32f, 0.06f, GOLD), Triple(0.24f, 0.12f, BRONZE))
         for ((j, tier) in medallion.withIndex()) {
             val (half, drop, color) = tier
             overhead("medallion $j", -half, half, mz - half, mz + half, drop, Matte(color))
@@ -506,7 +534,7 @@ internal object CinemaRoom {
             val (u, v, k) = star
             val sx = u * (fx - 0.3f)
             val sz = mz + v * ((fz1 - fz0) / 2 - 0.3f)
-            overhead("star $i", sx - 0.04f, sx + 0.04f, sz - 0.04f, sz + 0.04f, 0.02f, Glow(STAR * k, Circuit.STARS))
+            overhead("star $i", sx - 0.014f, sx + 0.014f, sz - 0.014f, sz + 0.014f, 0.02f, Glow(STAR * k, Circuit.STARS))
         }
 
         // --- Loge ---

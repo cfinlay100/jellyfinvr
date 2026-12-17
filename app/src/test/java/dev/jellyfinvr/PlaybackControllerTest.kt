@@ -46,14 +46,14 @@ class PlaybackControllerTest {
 
     @Test fun decoderFailuresSuggestTheOtherPlayerAndCompatibilityWithoutUsingIt() {
         assertEquals(
-            "Media3 can't decode this video on the headset. Try mpv, or Compatibility to have the server convert it.",
+            "Couldn't play this video. Try Compatibility in Advanced settings.",
             PlaybackUi.failureMessage(PlaybackFailure.DECODER, mpv = false, compatibility = false,
                 library = true, compatibilityAvailable = true))
         // The lab has no server item to convert.
         assertEquals("mpv can't decode this video on the headset. Try Media3.",
             PlaybackUi.failureMessage(PlaybackFailure.DECODER, mpv = true, compatibility = false,
                 library = false, compatibilityAvailable = true))
-        assertEquals("The headset couldn't play the server's compatibility stream with Media3. Try mpv.",
+        assertEquals("Couldn't play this video. Try the other player in Advanced settings.",
             PlaybackUi.failureMessage(PlaybackFailure.DECODER, mpv = false, compatibility = true,
                 library = true, compatibilityAvailable = true))
         assertTrue(PlaybackUi.failureMessage(PlaybackFailure.SOURCE, mpv = false, compatibility = false,

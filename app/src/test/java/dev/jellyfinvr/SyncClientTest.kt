@@ -60,7 +60,7 @@ class SyncClientTest {
     private fun next() = requireNotNull(requests.poll(5, TimeUnit.SECONDS)) { "No request" }
 
     private fun assertSigned(request: RecordedRequest) {
-        assertEquals("""MediaBrowser Client="JellyfinVR", Device="Quest", DeviceId="quest-0f1e2d3c", Version="${BuildConfig.VERSION_NAME}", Token="$token"""",
+        assertEquals("""MediaBrowser Client="Finema", Device="Quest", DeviceId="quest-0f1e2d3c", Version="${BuildConfig.VERSION_NAME}", Token="$token"""",
             request.getHeader("Authorization"))
         assertFalse("Token in URL", request.requestUrl.toString().contains(token))
     }
