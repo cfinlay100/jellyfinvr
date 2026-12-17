@@ -1,15 +1,19 @@
 """Generate and verify a timed multichannel PCM check for the headset playback lab."""
 from array import array
 from pathlib import Path
+import os
 import subprocess
 import sys
+import tempfile
 
 from fixture import FFMPEG, IMAGE, ROOT
 
 
-def ffmpeg(args, data=None):
+def ffmpeg(args, data=None, work=None):
+    # A clip written to a pipe has no Matroska Cues, and Media3 can't seek in it, so encode into a mounted folder.
+    mount = ["-v", f"{work}:/work", "--user", f"{os.getuid()}:{os.getgid()}"] if work else []
     return subprocess.run(
-        ["docker", "run", "--pull", "never", "--network", "none", "--rm", "-i",
+        ["docker", "run", "--pull", "never", "--network", "none", "--rm", "-i", *mount,
          "--entrypoint", FFMPEG, IMAGE, "-hide_banner", "-loglevel", "error", *args],
         input=data, stdout=subprocess.PIPE, check=True,
     ).stdout
@@ -29,12 +33,14 @@ def generate(channels: int, output: Path):
         bars.append(f"drawbox=x={x}:y=110:w=56:h=140:color=white:t=fill:"
                     f"enable='gte(t,{start})*lt(t,{start+.5})'")
     layout = "5.1" if channels == 6 else "7.1"
-    clip = ffmpeg([
-        "-f", "lavfi", "-i", f"color=black:s=640x360:r=24:d={duration}," + ",".join(bars),
-        "-f", "lavfi", "-i", "aevalsrc='" + "|".join(tones) + f"':s=48000:c={layout}:d={duration}",
-        "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast",
-        "-c:a", "pcm_s16le", "-f", "matroska", "pipe:1",
-    ])
+    with tempfile.TemporaryDirectory() as work:
+        ffmpeg([
+            "-f", "lavfi", "-i", f"color=black:s=640x360:r=24:d={duration}," + ",".join(bars),
+            "-f", "lavfi", "-i", "aevalsrc='" + "|".join(tones) + f"':s=48000:c={layout}:d={duration}",
+            "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast",
+            "-c:a", "pcm_s16le", "/work/clip.mkv",
+        ], work=work)
+        clip = (Path(work) / "clip.mkv").read_bytes()
     pcm = array("h", ffmpeg(["-i", "pipe:0", "-vn", "-f", "s16le", "pipe:1"], clip))
     if sys.byteorder != "little":
         pcm.byteswap()
