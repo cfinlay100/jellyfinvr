@@ -1,3 +1,6 @@
+import java.security.MessageDigest
+import java.util.HexFormat
+
 plugins {
     id("com.android.application") version "8.11.1"
     id("org.jetbrains.kotlin.android") version "2.2.0"
@@ -5,6 +8,7 @@ plugins {
 }
 
 android {
+    buildFeatures { buildConfig = true }
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all { it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2") }
@@ -16,8 +20,8 @@ android {
         testInstrumentationRunner = "dev.jellyfinvr.QuestChecks"
         minSdk = 34
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2.0-rc1"
         ndk { abiFilters += "arm64-v8a" }
     }
     compileOptions {
@@ -41,4 +45,31 @@ dependencies {
     testImplementation("org.json:json:20250517")
     testImplementation("org.robolectric:robolectric:4.16.1")
     testImplementation("junit:junit:4.13.2")
+}
+
+// Match the native inventory to the exact inputs used by this build.
+tasks.register("releaseInventory") {
+    val artifacts = configurations.getByName("releaseRuntimeClasspath").incoming.artifacts
+    inputs.files(artifacts.artifactFiles)
+    val report = layout.buildDirectory.file("reports/release-dependencies.tsv")
+    outputs.file(report)
+    doLast {
+        val lines = artifacts.artifacts.map { item ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            item.file.inputStream().buffered().use { input ->
+                val buffer = ByteArray(65536)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    digest.update(buffer, 0, count)
+                }
+            }
+            val hash = HexFormat.of().formatHex(digest.digest())
+            "${item.id.componentIdentifier.displayName}\t${item.file.name}\t$hash"
+        }.sorted()
+        report.get().asFile.apply {
+            parentFile.mkdirs()
+            writeText("component\tfile\tsha256\n" + lines.joinToString("\n", postfix = "\n"))
+        }
+    }
 }

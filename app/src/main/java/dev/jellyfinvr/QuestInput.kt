@@ -120,6 +120,7 @@ internal class QuestInput(
     private val focused: () -> Boolean,
     private val mode: () -> PanelMode,
     private val hidden: () -> Boolean,
+    private val updateHead: () -> Unit,
     private val zoomBy: (Float) -> Unit,
     private val action: (PanelAction) -> Unit,
     private val grab: (Boolean, Boolean) -> Unit,
@@ -156,6 +157,7 @@ internal class QuestInput(
             previousMode = current
             if (!focused()) return
         }
+        if (current != PanelMode.LIBRARY) updateHead()
         var pressed = 0
         var buttons = 0
         var pointerHeld = false

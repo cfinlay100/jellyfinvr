@@ -132,6 +132,8 @@ class QuestActivity : AppSystemActivity() {
   private var passthroughButton: Button? = null
   private var voidButton: Button? = null
   private var cinemaButton: Button? = null
+  private var orbitButton: Button? = null
+  private var orbit = false
   private var saveButton: Button? = null
   private var resetSlotsButton: Button? = null
   private var slotButtons = emptyMap<PresetSlot, Button>()
@@ -163,6 +165,7 @@ class QuestActivity : AppSystemActivity() {
         subtitleOffset = prefs.getFloat("subtitleOffset", ScreenLayout.DEFAULT_SUBTITLE_OFFSET),
     ).clamped()
     brightness = prefs.getInt("houseLights", 65).coerceIn(0, 100)
+    orbit = prefs.getBoolean("orbit", false)
     customAspect = AspectChoice.CUSTOM.applied(sourceAspect,
         prefs.getFloat(AspectChoice.CUSTOM_PREF, ScreenLayout.BASE_ASPECT))
     cropZoom = prefs.getInt(AspectChoice.CROP_PREF, 100).coerceIn(100, 150)
@@ -206,6 +209,10 @@ class QuestActivity : AppSystemActivity() {
         focused = { wasFocused && sceneReady },
         mode = { panelMode },
         hidden = { controlsCollapsed },
+        updateHead = { if (playback.trackingHead) {
+          val forward = pictureRotation().inverse() * scene.getViewerPose().forward()
+          playback.headYaw(Math.toDegrees(kotlin.math.atan2(forward.x, forward.z).toDouble()).toFloat())
+        } },
         zoomBy = { delta -> runOnUiThread {
           if (sceneReady && wasFocused && panelMode == PanelMode.FLOATING && motion.zoomBy(displayLayout, delta)) {
             placeScreen()
@@ -359,6 +366,7 @@ class QuestActivity : AppSystemActivity() {
     } else if (lostFocus) {
       setGrabbing(false)
       playback.pause()
+      home?.pauseMusic()
     }
   }
 
@@ -427,7 +435,9 @@ class QuestActivity : AppSystemActivity() {
     val room = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
     deck?.exit()
     val controls = playback.controls()
-    (controls.parent as? ViewGroup)?.removeView(controls)
+    for (view in listOf(controls, playback.picture, playback.listening)) {
+      (view.parent as? ViewGroup)?.removeView(view)
+    }
 
     fun LinearLayout.line(block: LinearLayout.() -> Unit) {
       addView(
@@ -546,7 +556,8 @@ class QuestActivity : AppSystemActivity() {
     room.line {
       passthroughButton = tap(Surroundings.PASSTHROUGH.label) { choose(Surroundings.PASSTHROUGH) }
       voidButton = tap(Surroundings.VOID.label) { choose(Surroundings.VOID) }
-      cinemaButton = tap(Surroundings.CINEMA.label) { choose(Surroundings.CINEMA) }
+      cinemaButton = tap(Surroundings.CINEMA.label) { chooseCinema(false) }
+      orbitButton = tap("Orbit") { chooseCinema(true) }
     }
     lights = HouseLights(ctx, brightness) { level ->
       if (brightness != level) {
@@ -674,7 +685,7 @@ class QuestActivity : AppSystemActivity() {
           placed(screenShape, settings, settings.distance, 1f, SCREEN_WIDTH, SCREEN_HEIGHT))
     }
     // The room grows to clear the picture; a failed refit drops to the void.
-    if (cinema.shown && !cinema.show(settings, brightness)) applyEnvironment()
+    if (cinema.shown && !cinema.show(settings, brightness, orbit)) applyEnvironment()
   }
 
   /** Instant switch: only the passthrough layer and the cinema's own entities change, playback is untouched. */
@@ -689,10 +700,16 @@ class QuestActivity : AppSystemActivity() {
     applyEnvironment()
   }
 
+  private fun chooseCinema(space: Boolean) {
+    orbit = space
+    prefs.edit().putBoolean("orbit", orbit).apply()
+    choose(Surroundings.CINEMA)
+  }
+
   private fun applyEnvironment() {
     // Browsing always shows the room so the library can be used safely; watching uses the choice.
     var plan = SurroundingsPlan.of(watching, surroundings, cinemaAvailable = !cinema.failed)
-    if (plan.cinema && !cinema.show(displayLayout, brightness)) {
+    if (plan.cinema && !cinema.show(displayLayout, brightness, orbit)) {
       plan = SurroundingsPlan.of(watching, surroundings, cinemaAvailable = false)
     }
     if (!plan.cinema) cinema.hide()
@@ -799,7 +816,8 @@ class QuestActivity : AppSystemActivity() {
       aspectButtons.forEach { (choice, button) -> button.backgroundTintList = if (choice == aspectChoice) active else idle }
       passthroughButton?.backgroundTintList = if (current == Surroundings.PASSTHROUGH) active else idle
       voidButton?.backgroundTintList = if (current == Surroundings.VOID) active else idle
-      cinemaButton?.backgroundTintList = if (current == Surroundings.CINEMA) active else idle
+      cinemaButton?.backgroundTintList = if (current == Surroundings.CINEMA && !orbit) active else idle
+      orbitButton?.backgroundTintList = if (current == Surroundings.CINEMA && orbit) active else idle
       moveButton?.visibility = if (environment.cinema) View.GONE else View.VISIBLE
       zoomResetButton?.visibility = if (environment.cinema) View.GONE else View.VISIBLE
       updateSizeLabel(note)

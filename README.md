@@ -4,6 +4,16 @@
 
 Standalone Quest 3 client for Jellyfin. This test build includes a floating library, passthrough, a dark void and a private cinema. See the [roadmap](https://github.com/cfinlay100/jellyfinvr/issues/22) for feature status.
 
+## Release candidate
+
+Local testing only. See the [release checklist](docs/release.md) for packaging, redistribution review and channel checks.
+
+- **More → Cinema → Orbit** opens a space observation deck. House lights adjust the deck lighting. Select Cinema to return to the vintage theatre.
+- **More → Picture** offers five HDR tone curves in mpv, plus exposure, peak brightness, highlights, shadows, contrast, gamma and saturation. Changes are saved per title and profile. Tap a value to reset it or reset the whole picture. Media3 uses its own decoder output.
+- **More → Sound** offers opt-in Media3 processing for headphones or headset speakers. Start with Original, then compare dialogue boost, night mode and tracking. Use a multichannel original when checking surround.
+- **More → Playback → SyncPlay** lets you create a group from the current title or join another group on the same server. Leave the group to return to solo playback. Opening the headset system menu pauses locally and leaves the group so a remote command cannot resume playback in the background.
+- **Music** appears for servers with a music library. Pick an album and song to play from that point through the last track. The library provides previous, play/pause, next and volume.
+
 ## First headset test
 
 1. Install the debug APK with the command below and launch JellyfinVR from Unknown Sources.

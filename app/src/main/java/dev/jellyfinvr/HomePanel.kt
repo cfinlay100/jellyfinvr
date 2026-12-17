@@ -279,8 +279,9 @@ internal class HomePanel(
         accountsBack = null
         library?.close()
         view.removeAllViews()
-        val panel = LibraryPanel(context, account, { title, resume -> play(account, title, resume) },
-            { accounts() }, lab, {
+        // Music in the library gives way to a video or the playback lab.
+        val panel = LibraryPanel(context, account, { title, resume -> pauseMusic(); play(account, title, resume) },
+            { accounts() }, { pauseMusic(); lab() }, {
                 profiles = profiles - account
                 val remaining = profiles
                 worker.execute { runCatching { store.write(remaining) } }
@@ -296,6 +297,15 @@ internal class HomePanel(
     }
 
     fun refresh() = library?.refresh()
+
+    /**
+     * Pauses the library's music, if any is playing; the viewer resumes it from the music bar.
+     * Call on the main thread, such as when the app loses focus. Leaving the library (sign-out,
+     * switching profile or [close]) stops the music altogether.
+     */
+    fun pauseMusic() {
+        library?.pauseMusic()
+    }
 
     /**
      * Moves or activates the controller highlight on the visible screen for a D-pad key code

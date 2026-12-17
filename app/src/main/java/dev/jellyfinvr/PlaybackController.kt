@@ -16,6 +16,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.Closeable
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 class PlaybackController(private val activity: Activity) {
@@ -111,7 +113,20 @@ class PlaybackController(private val activity: Activity) {
         }
     }
     private var reporter: ProgressReporter? = null
-    private var engine: Engine? = null
+    @Volatile private var engine: Engine? = null
+    @Volatile internal var trackingHead = false
+        private set
+    internal val listening by lazy {
+        ListeningPanel(activity, changed = {
+            trackingHead = engine is Media3Engine && it.usesHeadYaw
+            engine?.setListening(it)
+        })
+    }
+    internal val picture by lazy { PicturePanel(activity, changed = { engine?.setPicture(it) }) }
+
+    internal fun headYaw(degrees: Float) {
+        if (degrees.isFinite()) engine?.setHeadYaw(degrees)
+    }
     private var stream: Closeable? = null
     private var screen: Surface? = null
     private var closed = false
@@ -153,6 +168,102 @@ class PlaybackController(private val activity: Activity) {
     /** Lab clips start from the beginning, except when scrubbing a finished clip. */
     private var labStartMs = 0L
     private var built = false
+
+    /** Opens SyncPlay's server connection for an account; tests substitute a scripted link. */
+    internal var syncLink: (Account, (SyncMessage) -> Unit, (String) -> Unit) -> SyncLink = { account, messages, lost ->
+        SyncClient(account, messages, lost)
+    }
+    /** SyncPlay's network calls, in order, off the main thread. */
+    private val syncWorker: ExecutorService = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "syncplay").apply { isDaemon = true }
+    }
+    private var syncNet: SyncLink? = null
+    private var sync: SyncSession? = null
+    private var syncAccount: Account? = null
+    /** Creating, joining or listing is in progress. */
+    private var syncBusy = false
+    private var syncListOpen = false
+    private var syncGroups: List<SyncGroup>? = null
+    private var syncProblem: String? = null
+    /** Set while the group, not the viewer, opens a title, so the membership carries over. */
+    private var groupOpening = false
+    /** The engine's last reported pause state, so a group start resumes only a paused player. */
+    private var enginePaused = true
+    private val syncTick = object : Runnable {
+        override fun run() {
+            val session = sync ?: return
+            session.tick()
+            handler.postDelayed(this, if (session.starting) 20L else 100L)
+        }
+    }
+    /** Long films drift between clocks; measure the server's clock again now and then. */
+    private val syncClockTick = object : Runnable {
+        override fun run() {
+            val link = syncNet ?: return
+            syncWorker.execute {
+                val offset = try {
+                    link.syncClock(2)
+                    link.serverOffsetMs()
+                } catch (_: Exception) {
+                    null
+                }
+                activity.runOnUiThread { if (offset != null && syncNet === link) sync?.clockOffsetMs = offset }
+            }
+            handler.postDelayed(this, SYNC_CLOCK_MS)
+        }
+    }
+    private val syncPlayer = object : SyncPlayer {
+        override val itemId: String? get() = selection?.title?.id?.replace("-", "")?.lowercase()
+
+        override fun pause() {
+            engine?.pause()
+            enginePaused = true
+        }
+
+        override fun resume() {
+            val active = engine ?: return
+            if (ended) return
+            if (enginePaused) active.toggle()
+            enginePaused = false
+        }
+
+        override fun seekTo(positionMs: Long) {
+            val active = engine
+            when {
+                ended -> restart(positionMs)
+                active != null -> active.seekTo(positionMs)
+                else -> selection = selection?.copy(startMs = positionMs)
+            }
+        }
+
+        override fun open(itemId: String, startMs: Long) {
+            val link = syncNet ?: return
+            val account = syncAccount ?: return
+            syncWorker.execute {
+                val title = try {
+                    link.title(itemId)
+                } catch (_: Exception) {
+                    null
+                }
+                activity.runOnUiThread {
+                    if (closed || syncNet !== link) return@runOnUiThread
+                    if (title == null) {
+                        leaveSync("Couldn't open the group's title, so SyncPlay stopped.")
+                        return@runOnUiThread
+                    }
+                    groupOpening = true
+                    try {
+                        openTitle(account, title.copy(resumeMs = startMs), resume = true)
+                    } finally {
+                        groupOpening = false
+                    }
+                }
+            }
+        }
+    }
+    private lateinit var syncButton: Button
+    private lateinit var syncList: LinearLayout
+
     internal var onMore: () -> Unit = {}
     internal var onBack: () -> Unit = {}
     internal var onHide: () -> Unit = {}
@@ -412,6 +523,7 @@ class PlaybackController(private val activity: Activity) {
                     remux = button("Remux") { copyPath(ServerPath.REMUX) }
                     audioOnly = button("Convert audio") { copyPath(ServerPath.AUDIO_ONLY) }
                     external = button("Load external subtitles", 1.6f) { externalTracks() }
+                    syncButton = button("SyncPlay", 1.2f) { toggleSyncList() }
                 }
                 addView(chooser)
                 chapterList = LinearLayout(activity).apply {
@@ -420,6 +532,12 @@ class PlaybackController(private val activity: Activity) {
                     setPadding(0, dp(6), 0, 0)
                 }
                 addView(chapterList)
+                syncList = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    visibility = View.GONE
+                    setPadding(0, dp(6), 0, 0)
+                }
+                addView(syncList)
                 addView(notice)
                 addView(status)
             })
@@ -436,6 +554,7 @@ class PlaybackController(private val activity: Activity) {
         closeVolume()
         if (enabled && chooser.state != null) closeChooser()
         if (enabled && chaptersOpen) closeChapters()
+        if (enabled && syncListOpen) closeSyncList()
         for (quick in listOf(more, quickAudio, quickSubtitles)) quick.visibility = if (enabled) View.VISIBLE else View.GONE
         sources.visibility = if (enabled) View.GONE else View.VISIBLE
         options.visibility = sources.visibility
@@ -447,8 +566,13 @@ class PlaybackController(private val activity: Activity) {
 
     fun openTitle(account: Account, title: Title, resume: Boolean) {
         controls()
+        // Picking another title is a solo choice; the group's own titles keep the membership.
+        if (!groupOpening) leaveSync(null)
         stop()
         clearExternal()
+        val key = java.util.UUID.nameUUIDFromBytes(
+            listOf(account.server, account.userId, title.id).joinToString("\u0000").toByteArray())
+        picture.bind(key.toString())
         selection = Selection(account, title, if (resume) title.resumeMs else 0)
         compat = false
         fellBackFor = null
@@ -495,6 +619,8 @@ class PlaybackController(private val activity: Activity) {
     }
 
     private fun offerNext() {
+        // The group decides what plays next.
+        if (sync != null) return
         if (autoplayHeld || countdown != null || titleExtras.next == null || selection == null) return
         countdown = UpNext.COUNTDOWN_S
         handler.postDelayed(tick, 1000)
@@ -549,8 +675,10 @@ class PlaybackController(private val activity: Activity) {
 
     fun lab(demo: Boolean) {
         controls()
+        leaveSync(null)
         stop()
         clearExternal()
+        picture.bind(null)
         selection = null
         extrasFor = null
         titleExtras = Extras(emptyList(), null)
@@ -570,6 +698,7 @@ class PlaybackController(private val activity: Activity) {
     }
 
     fun back() {
+        leaveSync(null)
         stop()
         clearExternal()
         selection = null
@@ -759,6 +888,9 @@ class PlaybackController(private val activity: Activity) {
         }
         val player = createEngine(useMpv, update, captions, ::released)
         engine = player
+        // Engines start playing as they load; a group member is put back in step on its first tick.
+        enginePaused = false
+        sync?.playerRestarted()
         onAspect(ScreenLayout.BASE_ASPECT)
         player.onAspect = { ratio ->
             if (current == generation && ratio.isFinite() && ratio > 0f) onAspect(ratio)
@@ -785,6 +917,12 @@ class PlaybackController(private val activity: Activity) {
         }
         restored.clear()
         // Before the source loads, so it never starts at the engine's default level.
+        trackingHead = !useMpv && listening.settings.usesHeadYaw
+        picture.mpv = useMpv
+        listening.supported = !useMpv
+        listening.channels = null
+        player.setListening(listening.settings)
+        player.setPicture(picture.settings)
         player.setVolume(volume)
         if (item == null) {
             val from = labStartMs
@@ -818,6 +956,8 @@ class PlaybackController(private val activity: Activity) {
         }
 
     private fun showTime(positionMs: Long, durationMs: Long, paused: Boolean) {
+        enginePaused = paused
+        sync?.onTime(positionMs, paused)
         lastPositionMs = positionMs
         lastDurationMs = durationMs
         timeline.update(positionMs, PlaybackUi.duration(durationMs, selection?.title?.durationMs ?: 0, compat))
@@ -885,6 +1025,11 @@ class PlaybackController(private val activity: Activity) {
     private fun togglePlay() {
         // The viewer is back and chose to play, so autoplay may follow this title again.
         autoplayHeld = false
+        val group = sync
+        if (group != null && (engine != null || ended)) {
+            if (ended) group.seek(0) else group.togglePlay()
+            return
+        }
         when {
             ended -> restart(0)
             engine != null -> engine?.toggle()
@@ -902,11 +1047,19 @@ class PlaybackController(private val activity: Activity) {
     }
 
     private fun skip(seconds: Int) {
+        sync?.let { group ->
+            group.seek(lastPositionMs + seconds * 1000L)
+            return
+        }
         if (ended) scrub((lastPositionMs + seconds * 1000L).coerceAtLeast(0)) else engine?.seekBy(seconds)
     }
 
     /** Timeline seeks; a finished source is restarted from the chosen point with fresh reports. */
     private fun scrub(positionMs: Long) {
+        sync?.let { group ->
+            group.seek(positionMs)
+            return
+        }
         val active = engine
         if (ended) restart(positionMs)
         else if (active != null) active.seekTo(positionMs)
@@ -936,6 +1089,10 @@ class PlaybackController(private val activity: Activity) {
     }
 
     private fun changeSpeed(value: Float) {
+        if (sync != null && value != 1f) {
+            showNotice("SyncPlay groups play at normal speed.")
+            return
+        }
         speed = value.coerceIn(Engine.MIN_SPEED, Engine.MAX_SPEED)
         speedButton.text = PlaybackUi.speedLabel(speed)
         reporter?.speed = speed
@@ -962,6 +1119,8 @@ class PlaybackController(private val activity: Activity) {
             sidecars.isNotEmpty() -> "Add ${sidecars.size} & play"
             else -> "Load external subtitles"
         }
+        syncButton.selected(syncListOpen || sync != null)
+        syncButton.text = if (sync?.active == true) "SyncPlay ✓" else "SyncPlay"
         val converting = compat && path == ServerPath.COMPATIBILITY
         compatButton.selected(converting)
         compatButton.text = if (converting) "Compatibility ✓" else "Compatibility"
@@ -977,6 +1136,7 @@ class PlaybackController(private val activity: Activity) {
     }
 
     private fun tracksChanged(list: TrackList) {
+        listening.channels = list.audio.firstOrNull { it.selected }?.channels
         tracks = list
         tracksKnown = true
         val active = engine
@@ -1051,6 +1211,7 @@ class PlaybackController(private val activity: Activity) {
             quickVolume.open -> closeVolume()
             chooser.state != null && chooser.isShown -> closeChooser()
             chaptersOpen && chapterList.isShown -> closeChapters()
+            syncListOpen && syncList.isShown -> closeSyncList()
             else -> return false
         }
         return true
@@ -1205,6 +1366,226 @@ class PlaybackController(private val activity: Activity) {
         refreshButtons()
     }
 
+    /** Shows the groups to join, or the current group, under the settings rows. */
+    private fun toggleSyncList() {
+        if (syncListOpen) {
+            closeSyncList()
+            return
+        }
+        if (chooser.state != null) closeChooser()
+        if (chaptersOpen) closeChapters()
+        syncListOpen = true
+        if (sync == null) loadSyncGroups() else showSyncList()
+        panel.post { panel.smoothScrollTo(0, transport.top) }
+    }
+
+    private fun closeSyncList() {
+        syncListOpen = false
+        syncList.removeAllViews()
+        syncList.visibility = View.GONE
+        status.visibility = if (compact) View.GONE else View.VISIBLE
+        refreshButtons()
+        panel.post { panel.smoothScrollTo(0, 0) }
+    }
+
+    private fun loadSyncGroups() {
+        val account = selection?.account ?: return
+        syncBusy = true
+        syncGroups = null
+        syncProblem = null
+        showSyncList()
+        val factory = syncLink
+        syncWorker.execute {
+            var link: SyncLink? = null
+            val (groups, problem) = try {
+                link = factory(account, {}, {})
+                link.groups() to null
+            } catch (e: SyncException) {
+                null to e.message
+            } catch (_: Exception) {
+                null to "SyncPlay isn't available right now."
+            } finally {
+                link?.let { runCatching { it.close() } }
+            }
+            activity.runOnUiThread {
+                if (closed || selection?.account != account) return@runOnUiThread
+                syncBusy = false
+                syncGroups = groups
+                syncProblem = problem
+                if (syncListOpen && sync == null) showSyncList()
+            }
+        }
+    }
+
+    private fun showSyncList() {
+        if (!built) return
+        syncList.removeAllViews()
+        fun line(text: String) = syncList.addView(TextView(activity).apply {
+            setTextColor(DeckStyle.MUTED)
+            textSize = 19f
+            typeface = DeckStyle.REGULAR
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            this.text = text
+        })
+        fun action(label: String, onTap: () -> Unit) = syncList.addView(Button(activity).apply {
+            theatreButton()
+            backgroundTintList = theatreTint(IDLE)
+            setTextColor(DeckStyle.TEXT)
+            textSize = 20f
+            typeface = DeckStyle.MEDIUM
+            isAllCaps = false
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(dp(24), 0, dp(24), 0)
+            text = label
+            setOnClickListener { onTap() }
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(72)))
+        val session = sync
+        val group = session?.group
+        when {
+            session != null && group == null -> {
+                line(if (syncBusy) "Connecting to SyncPlay…" else "Waiting for the group…")
+                action("Cancel connection") { leaveSync(null) }
+            }
+            session != null && group != null -> {
+                line(SyncUi.summary(group, session.state))
+                action("Leave group") { leaveSync(null) }
+            }
+            syncBusy -> line("Looking for SyncPlay groups…")
+            syncProblem != null -> {
+                line(syncProblem.orEmpty())
+                action("Try again") { loadSyncGroups() }
+            }
+            else -> {
+                action("New group with this title") { startSync(null) }
+                for (each in syncGroups.orEmpty()) action(SyncUi.joinLabel(each)) { startSync(each.id) }
+                action("Refresh") { loadSyncGroups() }
+            }
+        }
+        syncList.visibility = View.VISIBLE
+        status.visibility = View.GONE
+        refreshButtons()
+    }
+
+    private fun refreshSync() {
+        if (!built) return
+        if (syncListOpen) showSyncList() else refreshButtons()
+    }
+
+    /** Creates a group with the playing title ([groupId] null) or joins one. */
+    private fun startSync(groupId: String?) {
+        val item = selection ?: return
+        leaveSync(null)
+        if (speed != 1f) changeSpeed(1f)
+        var ref: SyncLink? = null
+        val link = try {
+            syncLink(item.account, { message ->
+                activity.runOnUiThread {
+                    if (closed || syncNet !== ref) return@runOnUiThread
+                    val session = sync ?: return@runOnUiThread
+                    val joined = session.active
+                    session.onMessage(message)
+                    // Jellyfin can report the previous membership ending before the new join.
+                    if (message is SyncMessage.Denied) {
+                        // LibraryAccessDenied can leave this device in the group on the server.
+                        leaveSync(null)
+                    } else if (message is SyncMessage.Left && (joined || message.type == "GroupDoesNotExist")) {
+                        leaveSync(null, leave = false)
+                    }
+                }
+            }, { reason ->
+                activity.runOnUiThread { if (syncNet === ref) leaveSync(reason, leave = false) }
+            })
+        } catch (_: Exception) {
+            showNotice("SyncPlay isn't available for this server.")
+            return
+        }
+        ref = link
+        val session = SyncSession(syncPlayer, ::sendSync, SyncClient::monotonicMs, ::showNotice, ::refreshSync)
+        // Where solo playback is now, so a new group starts from here.
+        session.onTime(lastPositionMs, enginePaused)
+        session.begin(offer = true)
+        sync = session
+        syncNet = link
+        syncAccount = item.account
+        syncBusy = true
+        handler.post(syncTick)
+        handler.postDelayed(syncClockTick, SYNC_CLOCK_MS)
+        showSyncList()
+        val name = SyncUi.groupName(item.account.name)
+        syncWorker.execute {
+            val problem = try {
+                link.connect()
+                link.syncClock(3)
+                val offset = link.serverOffsetMs()
+                // Posted before any reply to the request below, so commands use the right clock.
+                activity.runOnUiThread { if (syncNet === link) session.clockOffsetMs = offset }
+                if (groupId == null) link.create(name) else link.join(groupId)
+                null
+            } catch (e: SyncException) {
+                e.message
+            } catch (_: Exception) {
+                "SyncPlay isn't available right now."
+            }
+            activity.runOnUiThread {
+                if (syncNet !== link) return@runOnUiThread
+                syncBusy = false
+                if (problem != null) leaveSync(problem) else refreshSync()
+            }
+        }
+    }
+
+    private fun sendSync(request: SyncRequest) {
+        val link = syncNet ?: return
+        syncWorker.execute {
+            val problem = try {
+                link.send(request)
+                null
+            } catch (e: SyncException) {
+                e
+            } catch (_: Exception) {
+                SyncException("SyncPlay request failed", SyncException.Kind.OTHER)
+            }
+            if (problem != null) activity.runOnUiThread {
+                if (syncNet !== link) return@runOnUiThread
+                when (problem.kind) {
+                    SyncException.Kind.EXPIRED, SyncException.Kind.UNSUPPORTED, SyncException.Kind.DENIED ->
+                        leaveSync("${problem.message}. Playing on your own.")
+                    else -> showNotice("SyncPlay: ${problem.message}")
+                }
+            }
+        }
+    }
+
+    /**
+     * Back to solo playback. The player stays exactly where it is; only the membership ends.
+     * [leave] is false when the connection is already gone.
+     */
+    private fun leaveSync(reason: String?, leave: Boolean = true) {
+        val link = syncNet
+        val session = sync
+        syncNet = null
+        sync = null
+        syncAccount = null
+        syncBusy = false
+        handler.removeCallbacks(syncTick)
+        handler.removeCallbacks(syncClockTick)
+        session?.end(null)
+        if (reason != null) showNotice(reason)
+        if (link != null) {
+            try {
+                syncWorker.execute {
+                    if (leave) runCatching { link.leave() }
+                    runCatching { link.close() }
+                }
+            } catch (_: Exception) {
+                runCatching { link.close() }
+            }
+        }
+        if (link != null || session != null) refreshSync()
+    }
+
     private fun copyPath(mode: ServerPath) {
         compat = !compat || path != mode
         if (compat) path = mode else decidedFor = selection?.title?.id
@@ -1275,6 +1656,7 @@ class PlaybackController(private val activity: Activity) {
         if (built) prompt.visibility = View.GONE
         reporter = null
         engine?.close()
+        trackingHead = false
         engine = null
         tracks = TrackList()
         tracksKnown = false
@@ -1300,12 +1682,16 @@ class PlaybackController(private val activity: Activity) {
      * countdown, so nothing starts playing while the viewer is elsewhere.
      */
     fun pause() = activity.runOnUiThread {
+        // A late group command must never resume a film behind the system menu.
+        if (sync != null) leaveSync("Left SyncPlay while the headset was inactive.")
         engine?.pause()
         autoplayHeld = true
         cancelCountdown()
     }
     fun close() = activity.runOnUiThread {
         closed = true
+        leaveSync(null)
+        syncWorker.shutdown()
         stop()
         clearExternal()
         dropPreviews()
@@ -1320,6 +1706,7 @@ class PlaybackController(private val activity: Activity) {
         /** A chapter still in the list, 16:9 within its 72 dp row. */
         const val STILL_W_DP = 96
         const val STILL_H_DP = 54
+        const val SYNC_CLOCK_MS = 60_000L
     }
 }
 
@@ -1357,6 +1744,27 @@ internal object UpNext {
         val number = EPISODE.find(next.subtitle)?.value
         val name = listOfNotNull(number, next.name.takeIf { it.isNotBlank() }).joinToString(" · ")
         return "Up next: $name\nStarting in $seconds s"
+    }
+}
+
+/** SyncPlay's labels. */
+internal object SyncUi {
+    fun groupName(user: String): String = "${user.ifBlank { "Quest" }.take(60)}'s group"
+
+    fun joinLabel(group: SyncGroup): String {
+        val people = group.participants.size
+        return "Join ${group.name.ifBlank { "group" }} · $people ${if (people == 1) "person" else "people"}"
+    }
+
+    fun summary(group: SyncGroup, state: String): String {
+        val who = group.participants.joinToString(", ").ifEmpty { "just you" }
+        val doing = when (state) {
+            "Playing" -> "playing"
+            "Paused" -> "paused"
+            "Waiting" -> "waiting for everyone"
+            else -> "idle"
+        }
+        return "In ${group.name.ifBlank { "a group" }} ($doing) with $who"
     }
 }
 

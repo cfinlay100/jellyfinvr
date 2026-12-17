@@ -102,7 +102,7 @@ class JellyfinClientTest {
         assertEquals("alice", body.getString("Username"))
         assertEquals("p\"ss wörd", body.getString("Pw"))
         assertEquals(
-            """MediaBrowser Client="JellyfinVR", Device="Quest", DeviceId="$deviceId", Version="0.1"""",
+            """MediaBrowser Client="JellyfinVR", Device="Quest", DeviceId="$deviceId", Version="${BuildConfig.VERSION_NAME}"""",
             sent.authorization(),
         )
     }
@@ -179,7 +179,7 @@ class JellyfinClientTest {
         assertEquals("Overview", sent.query("fields"))
         assertFalse(sent.path!!.contains(token))
         assertEquals(
-            """MediaBrowser Client="JellyfinVR", Device="Quest", DeviceId="$deviceId", Version="0.1", Token="$token"""",
+            """MediaBrowser Client="JellyfinVR", Device="Quest", DeviceId="$deviceId", Version="${BuildConfig.VERSION_NAME}", Token="$token"""",
             sent.authorization(),
         )
 

@@ -63,6 +63,10 @@ class MpvEngine(
     @Volatile private var loadGeneration = 0L
     /** Applied when the player is created and before every load, so audio never starts louder. */
     @Volatile private var volume = Volume.DEFAULT
+    /** Applied when the player is created and on every change; mpv keeps these across files. */
+    @Volatile private var picture = PictureSettings()
+    /** Worker thread: the settings last sent to mpv, to skip repeats. */
+    private var appliedPicture: PictureSettings? = null
 
     private val observer = object : MPV.EventObserver {
         override fun event(eventId: Int, data: MPVNode) {
@@ -291,6 +295,37 @@ class MpvEngine(
             runCatching { publishTracks(mpv, force = true) }
             runCatching { publishStats(mpv) }
         }
+    }
+
+    override fun setPicture(settings: PictureSettings) {
+        picture = settings.safe()
+        enqueue { player?.let { applyPicture(it) } }
+    }
+
+    /**
+     * Worker thread. Tone mapping and peak are live mpv properties; the other adjustments are a
+     * generated OUTPUT shader, written once per distinct setting because mpv caches by path.
+     */
+    private fun applyPicture(mpv: MPV) {
+        val settings = picture
+        if (settings == appliedPicture) return
+        val path = if (settings.needsShader) runCatching { pictureShader(settings) }
+            .onFailure { publish("libmpv: picture adjustments unavailable") }.getOrNull() else null
+        var failed = false
+        for ((name, value) in PictureShader.properties(settings, path)) {
+            runCatching { mpv.setPropertyString(name, value) }.onFailure { failed = true }
+        }
+        if (failed) publish("libmpv: some picture settings were refused") else appliedPicture = settings
+    }
+
+    private fun pictureShader(settings: PictureSettings): String {
+        val folder = File(context.cacheDir, "mpv/picture").apply { mkdirs() }
+        val name = PictureShader.fileName(settings)
+        // Keep only this file: mpv has already read any earlier shader it is still using.
+        folder.listFiles()?.filter { it.name != name }?.forEach { it.delete() }
+        val file = File(folder, name)
+        if (!file.isFile) file.writeText(PictureShader.source(settings))
+        return file.absolutePath
     }
 
     internal fun applyCaptions(style: CaptionStyle) = enqueue {
@@ -555,12 +590,14 @@ class MpvEngine(
         // hardware results. This does not claim the headset's HDR path is tested.
         val primaries = option("target-prim", "bt.709")
         val transfer = option("target-trc", "bt.1886")
-        val peak = option("target-peak", "100")
-        val mapping = option("tone-mapping", "bt.2390")
+        val peak = option("target-peak", PictureSettings.DEFAULT_PEAK.toString())
+        val mapping = option("tone-mapping", ToneCurve.BT2390.mpv)
         toneMapping = primaries && transfer && peak && mapping
         mpv.addObserver(observer)
         mpv.addLogObserver(logObserver)
         mpv.init()
+        appliedPicture = PictureSettings()
+        applyPicture(mpv)
         return mpv
     }
 
@@ -598,7 +635,10 @@ class MpvEngine(
                 VideoColor.mpvPrimaries(optional("video-params/primaries")), dolbyVision,
                 VideoColor.mpvTransfer(optional("video-target-params/gamma")),
                 VideoColor.mpvPrimaries(optional("video-target-params/primaries")),
-                if (toneMapping) "mpv" else "mpv (target options unavailable)"))
+                if (toneMapping) "mpv ${optional("tone-mapping") ?: "?"} ${number("target-peak")?.toInt() ?: "?"} nits"
+                else "mpv (target options unavailable)"))
+            // Read back from mpv, so this shows what the renderer actually took.
+            if (!optional("glsl-shaders").isNullOrEmpty()) append(" · picture adjusted")
             append("\n")
             val output = MediaNames.encodingLabel(MediaNames.mpvEncoding(optional("audio-out-params/format")))
             append("audio ${text("aid")} ${text("audio-codec-name")} ${optional("audio-params/hr-channels") ?: "?"}")

@@ -7,6 +7,9 @@ import android.view.Surface
 enum class PlaybackFailure { DECODER, AUDIO, SOURCE, OTHER }
 
 interface Engine {
+    fun setListening(settings: ListeningSettings) {}
+    fun setHeadYaw(degrees: Float) {}
+    fun setPicture(settings: PictureSettings) {}
     fun attachSubtitles(files: List<SubtitleFile>) = Unit
     var onAspect: (Float) -> Unit
     /** Main thread, a few times a second while a source is loaded. An unknown duration is 0. */

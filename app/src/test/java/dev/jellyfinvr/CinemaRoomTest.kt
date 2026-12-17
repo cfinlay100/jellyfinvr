@@ -79,6 +79,22 @@ class CinemaRoomTest {
         }
     }
 
+    @Test fun orbitClearsPictureAndControlsAndDimsWithoutMovingParts() {
+        for (layout in layouts()) {
+            val parts = OrbitRoom.parts(layout, 100)
+            assertTrue(parts.size <= MAX_PARTS)
+            assertEquals(parts.size, parts.map { it.name }.distinct().size)
+            assertClear("screen", layout, CinemaRoom.screenCorners(layout), parts, .1f)
+            for (collapsed in listOf(false, true)) {
+                assertClear("controls", layout, CinemaRoom.controlsCorners(layout, collapsed), parts, .05f)
+            }
+        }
+        val dark = OrbitRoom.parts(ScreenLayout(), 0)
+        val bright = OrbitRoom.parts(ScreenLayout(), 100)
+        assertTrue(bright.zip(dark).all { (a, b) -> a.sameShape(b) && a.color == a.color.clamped() })
+        assertTrue(bright.zip(dark).any { (a, b) -> a.color.brightest > b.color.brightest })
+    }
+
     @Test fun nothingObstructsThePictureOrSubtitlesInAnyLayoutOrRecline() {
         for (layout in layouts()) {
             val parts = CinemaRoom.parts(layout)

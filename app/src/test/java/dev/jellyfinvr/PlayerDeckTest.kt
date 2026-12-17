@@ -57,6 +57,11 @@ class PlayerDeckTest {
         assertEquals(listOf("Back", "Hide", "−10 s", "Play", "+10 s", "Audio", "Subtitles", "More"), visible().map { it.label() })
         tap("More")
         tap("Audio")
+        tap("Picture")
+        assertTrue(playback.picture.isShown)
+        tap("Sound")
+        assertTrue(playback.listening.isShown)
+        assertFalse(playback.picture.isShown)
         tap("Cinema")
         assertTrue(room.isShown)
         tap("Screen")
@@ -311,5 +316,9 @@ class PlayerDeckTest {
         assertTrue(visible().all { it.height >= 76 })
         tap("More")
         snapshot("settings")
+        tap("Sound")
+        snapshot("listening")
+        tap("Picture")
+        snapshot("picture")
     }
 }

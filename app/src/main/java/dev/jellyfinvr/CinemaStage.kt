@@ -45,10 +45,10 @@ internal class CinemaStage<T>(
      * Show the room fitted to [layout] with the house lights at [brightness] (0 dark to 100 full),
      * changing only the parts that differ from what is already shown. False if it cannot be built.
      */
-    fun show(layout: ScreenLayout, brightness: Int = CinemaRoom.DEFAULT_BRIGHTNESS): Boolean {
+    fun show(layout: ScreenLayout, brightness: Int = CinemaRoom.DEFAULT_BRIGHTNESS, orbit: Boolean = false): Boolean {
         if (failed) return false
         return try {
-            val wanted = CinemaRoom.parts(layout, brightness)
+            val wanted = if (orbit) OrbitRoom.parts(layout, brightness) else CinemaRoom.parts(layout, brightness)
             if (wanted != built) refit(wanted)
             true
         } catch (e: RuntimeException) {

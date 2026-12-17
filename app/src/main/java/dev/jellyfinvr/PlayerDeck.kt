@@ -29,7 +29,9 @@ internal class PlayerDeck(
     }
     private val tabs = LinearLayout(context)
     private val pages = listOf(playback.controls(), ScrollView(context).apply { addView(screen) },
-        ScrollView(context).apply { addView(cinema) })
+        ScrollView(context).apply { addView(cinema) },
+        ScrollView(context).apply { addView(playback.picture) },
+        ScrollView(context).apply { addView(playback.listening) })
     private val buttons = mutableListOf<Button>()
     private var touching = false
     private var hovering = false
@@ -58,14 +60,14 @@ internal class PlayerDeck(
         setWillNotDraw(false)
         setPadding(dp(24), dp(16), dp(24), dp(18))
         addView(tabs)
-        listOf("Playback", "Screen", "Cinema", "Close settings").forEachIndexed { index, label ->
+        listOf("Playback", "Screen", "Cinema", "Picture", "Sound", "Close settings").forEachIndexed { index, label ->
             val button = Button(context).apply {
                 theatreButton()
                 text = label
-                textSize = 23f
+                textSize = 20f
                 isAllCaps = false
                 setTextColor(Color.WHITE)
-                setOnClickListener { select(if (index == 3) null else index) }
+                setOnClickListener { select(if (index == pages.size) null else index) }
             }
             tabs.addView(button, LayoutParams(0, dp(80), 1f))
             buttons.add(button)

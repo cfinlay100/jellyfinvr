@@ -40,6 +40,10 @@ class PlaybackTracksTest {
         val delays = mutableListOf<Long>()
         /** Volume changes and starts, in the order the controller sent them. */
         val events = mutableListOf<String>()
+        var sound: ListeningSettings? = null
+        var calibration: PictureSettings? = null
+        override fun setListening(settings: ListeningSettings) { sound = settings }
+        override fun setPicture(settings: PictureSettings) { calibration = settings }
         var toggles = 0
         var closed = false
         override fun play(uri: Uri, surface: Surface) { events += "play" }
@@ -115,6 +119,24 @@ class PlaybackTracksTest {
         controller.displayHz = { error("session ended") }
         report("still running")
         assertTrue(shown().any { it.endsWith("still running") && " Hz" !in it })
+    }
+
+    @Test fun engineSwitchKeepsSoundAndPictureSettingsOnTheirOwnPlayers() {
+        controller.lab(false)
+        tap("Media3")
+        assertTrue(controller.listening.supported)
+        assertTrue(!controller.picture.mpv)
+        views(controller.listening).filterIsInstance<Button>().single { it.text == "Headphones 3D" }.performClick()
+        assertEquals(ListeningMode.HEADPHONES, engines.last().sound?.mode)
+        tap("mpv")
+        assertTrue(!controller.listening.supported)
+        assertTrue(controller.picture.mpv)
+        views(controller.picture).filterIsInstance<Button>().single { it.text == "Hable" }.performClick()
+        assertEquals(ToneCurve.HABLE, engines.last().calibration?.curve)
+        tap("Media3")
+        assertEquals(ListeningMode.HEADPHONES, engines.last().sound?.mode)
+        tap("mpv")
+        assertEquals(ToneCurve.HABLE, engines.last().calibration?.curve)
     }
 
     @Test fun audioDelayRemainsIndependentAndResetsOnNewTitle() {

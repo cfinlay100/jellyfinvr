@@ -44,6 +44,7 @@ class LibraryPanel(
     private val onAccounts: () -> Unit,
     private val onLab: () -> Unit,
     private val onExpired: () -> Unit = onAccounts,
+    private val musicPlayer: (Context, MusicClient) -> MusicPlayback = ::Media3MusicPlayer,
 ) {
   private val midnight = Color.rgb(10, 18, 31)
   private val surface = Color.rgb(19, 32, 49)
@@ -54,6 +55,12 @@ class LibraryPanel(
   private val warning = Color.rgb(255, 184, 160)
   private val main = Handler(Looper.getMainLooper())
   private val client = JellyfinClient(account.server, account.deviceId)
+  /** Null when the account can't be used for music; Music then stays hidden. */
+  private val music = runCatching { MusicClient(account) }.getOrNull()
+  /** Created on the first song and kept while the library is open, so music plays on while browsing. */
+  private var player: MusicPlayback? = null
+  /** The songs of the open album. */
+  private var tracks = emptyList<MusicTrack>()
   private val requests: ExecutorService = Executors.newFixedThreadPool(2)
   private val posters = ThreadPoolExecutor(
       3, 3, 15, TimeUnit.SECONDS, ArrayBlockingQueue(48),
@@ -140,6 +147,16 @@ class LibraryPanel(
   private val next = button("Next  ›") { changePage(1) }
   private val pageLabel = label("Page 1", 17, muted)
   private var detail: View? = null
+  private val musicBar = LinearLayout(context)
+  private val musicTitle = label("", 18, ink, true)
+  private val musicDetail = label("", 14, muted)
+  private val musicPrevious = button("‹‹  Previous") { player?.previous() }
+  private val musicToggle = button("Pause", true) { player?.toggle() }
+  private val musicNext = button("Next  ››") { player?.next() }
+  private val musicQuieter = button("Vol −") { player?.let { it.setVolume(it.state.volume - VOLUME_STEP) } }
+  private val musicLevel = label("", 15, muted)
+  private val musicLouder = button("Vol +") { player?.let { it.setVolume(it.state.volume + VOLUME_STEP) } }
+  private val musicStop = button("Stop") { player?.release() }
 
   init {
     root.orientation = LinearLayout.HORIZONTAL
@@ -150,6 +167,24 @@ class LibraryPanel(
     root.addView(body, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
     buildBrowse()
     load()
+    checkMusic()
+  }
+
+  /** Shows Music in the rail when the server has a music library. Not cancelled by reloads. */
+  private fun checkMusic() {
+    val source = music ?: return
+    try {
+      requests.submit {
+        val found = try { source.hasMusic() } catch (_: Exception) { false }
+        if (found) post { navButtons["music"]?.visibility = View.VISIBLE }
+      }
+    } catch (_: java.util.concurrent.RejectedExecutionException) {
+    }
+  }
+
+  /** Pauses the music, such as when the app loses focus or a video starts. */
+  fun pauseMusic() {
+    player?.pause()
   }
 
   fun refresh() {
@@ -206,6 +241,9 @@ class LibraryPanel(
     requests.shutdownNow()
     posters.shutdownNow()
     main.removeCallbacksAndMessages(null)
+    player?.onChange = null
+    player?.release()
+    player = null
     synchronized(images) { images.evictAll() }
     clearImages(root)
     focus.dispose()
@@ -235,6 +273,7 @@ class LibraryPanel(
       }
       navButtons[section] = item
       item.tag = "nav:$section"
+      if (section == "music") item.visibility = View.GONE
       nav.addView(item, linear(-1, 42).apply { bottomMargin = dp(5) })
     }
     rail.addView(button("Playback lab", false) { if (!closed) onLab() }.apply { tag = "rail:lab" }, linear(-1, 44).apply {
@@ -308,12 +347,165 @@ class LibraryPanel(
     empty.addView(emptyAction, linear(196, 52).apply { topMargin = dp(12) })
     emptyText.gravity = Gravity.CENTER
     stage.addView(empty, FrameLayout.LayoutParams(-1, -1))
+    buildMusicBar()
     pager.orientation = LinearLayout.HORIZONTAL
     pager.gravity = Gravity.CENTER_VERTICAL
     pager.addView(previous, linear(146, 48))
     pager.addView(pageLabel.apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(0, dp(48), 1f))
     pager.addView(next, linear(146, 48))
     browse.addView(pager, linear(-1, 56).apply { topMargin = dp(8) })
+  }
+
+  /** Now playing, with the music controls. Shown while songs are queued, on every library screen. */
+  private fun buildMusicBar() {
+    musicBar.orientation = LinearLayout.HORIZONTAL
+    musicBar.gravity = Gravity.CENTER_VERTICAL
+    musicBar.background = shape(surface, 14)
+    musicBar.setPadding(dp(16), dp(8), dp(10), dp(8))
+    musicBar.visibility = View.GONE
+    val text = column()
+    listOf(musicTitle, musicDetail).forEach {
+      it.maxLines = 1
+      it.ellipsize = TextUtils.TruncateAt.END
+      text.addView(it, linear(-1, -2))
+    }
+    musicDetail.setPadding(0, dp(4), 0, 0)
+    musicBar.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+    musicLevel.gravity = Gravity.CENTER
+    listOf(
+        musicPrevious to 118, musicToggle to 96, musicNext to 104,
+        musicQuieter to 72, musicLevel to 64, musicLouder to 72, musicStop to 72,
+    ).forEach { (view, width) ->
+      musicBar.addView(view, linear(width, 48).apply { leftMargin = dp(8) })
+    }
+    musicPrevious.tag = "music:previous"
+    musicToggle.tag = "music:toggle"
+    musicNext.tag = "music:next"
+    musicQuieter.tag = "music:quieter"
+    musicLouder.tag = "music:louder"
+    musicStop.tag = "music:stop"
+    browse.addView(musicBar, linear(-1, 66).apply { topMargin = dp(8) })
+  }
+
+  private fun renderMusicBar() {
+    val state = player?.state ?: MusicState()
+    val track = state.current
+    musicBar.visibility = if (track == null) View.GONE else View.VISIBLE
+    if (track == null) return
+    musicTitle.text = track.name.ifBlank { "Untitled" }
+    musicDetail.text = when {
+      state.error != null -> state.error
+      state.ended -> "End of album"
+      else -> listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString("  ·  ")
+    }
+    musicDetail.setTextColor(if (state.error != null) warning else muted)
+    musicToggle.text = if (state.playing) "Pause" else "Play"
+    musicPrevious.isEnabled = state.hasPrevious
+    musicNext.isEnabled = state.hasNext
+    musicQuieter.isEnabled = state.volume > 0
+    musicLouder.isEnabled = state.volume < Volume.MAX
+    musicLevel.text = Volume.label(state.volume)
+  }
+
+  private fun playTrack(index: Int) {
+    if (closed || index !in tracks.indices) return
+    val source = music ?: return
+    val playback = player ?: musicPlayer(context, source).also { created ->
+      player = created
+      created.onChange = { if (!closed) musicChanged() }
+    }
+    playback.play(tracks, index)
+  }
+
+  private var playingId: String? = null
+
+  /** Updates the bar, and the open album's list when the current song changes. */
+  private fun musicChanged() {
+    renderMusicBar()
+    val now = player?.state?.current?.id
+    if (now != playingId) {
+      playingId = now
+      if (location.section == "album" && !loading && tracks.isNotEmpty()) renderTracks()
+    }
+  }
+
+  private fun loadAlbum(ticket: Int) {
+    val source = music
+    val albumId = location.parentId
+    tracks = emptyList()
+    if (source == null || albumId == null) {
+      loading = false
+      progress.visibility = View.GONE
+      showEmpty("Couldn’t open this album", "Return to Music and choose another album.", false)
+      return
+    }
+    submit {
+      try {
+        val result = source.tracks(albumId)
+        post {
+          if (ticket != generation) return@post
+          loading = false
+          progress.visibility = View.GONE
+          tracks = result
+          renderTracks()
+          val total = result.sumOf { it.durationMs }
+          message.text = if (result.isEmpty()) "No songs" else
+            listOf("${result.size} ${if (result.size == 1) "song" else "songs"}", duration(total))
+                .filter { it.isNotBlank() }.joinToString("  ·  ") + "  ·  Choose a song to play the album from there"
+          if (result.isEmpty()) showEmpty("No songs here", "This album has nothing this app can play.", false)
+        }
+      } catch (error: Exception) {
+        post {
+          if (ticket != generation) return@post
+          loading = false
+          progress.visibility = View.GONE
+          if (!sessionExpired(error)) {
+            message.text = "Album unavailable"
+            showEmpty("Couldn’t load this album", "Check your server connection and try again.", true)
+          }
+        }
+      }
+    }
+  }
+
+  /** The open album's songs as rows; the playing one is marked. */
+  private fun renderTracks() {
+    grid.removeAllViews()
+    val playing = player?.state?.current?.id
+    val discs = tracks.mapNotNull { it.disc }.distinct().size > 1
+    tracks.forEachIndexed { index, track ->
+      val current = track.id == playing
+      val line = row().apply {
+        background = interactive(if (current) Color.rgb(23, 65, 87) else surface)
+        setPadding(dp(16), 0, dp(18), 0)
+        isFocusable = true
+        isClickable = true
+        tag = "title:${track.id}"
+        contentDescription = "Play ${track.name}${if (current) ", now playing" else ""}"
+        setOnClickListener { playTrack(index) }
+      }
+      val number = when {
+        current -> "▶"
+        track.number == null -> "${index + 1}"
+        discs && track.disc != null -> "${track.disc}.${track.number}"
+        else -> "${track.number}"
+      }
+      line.addView(label(number, 16, if (current) aqua else muted, true), linear(52, -2))
+      val text = column()
+      text.addView(label(track.name.ifBlank { "Untitled" }, 18, if (current) aqua else ink, true).apply {
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+      })
+      if (track.artist.isNotBlank()) text.addView(label(track.artist, 14, muted).apply {
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        setPadding(0, dp(4), 0, 0)
+      })
+      line.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+      line.addView(label(if (track.durationMs > 0) position(track.durationMs) else "", 15, muted), linear(-2, -2))
+      grid.addView(line, linear(-1, 60).apply { bottomMargin = dp(6) })
+    }
+    scroll.post { if (!closed) scroll.scrollTo(0, location.scroll) }
   }
 
   private fun navigate(section: String, title: String) {
@@ -369,7 +561,11 @@ class LibraryPanel(
     if (closed || mutationBusy) return
     location.scroll = scroll.scrollY
     history.addLast(location.copy())
-    val section = if (title.type.equals("Playlist", true)) "playlist" else "children"
+    val section = when {
+      title.type.equals("Playlist", true) -> "playlist"
+      title.type == MUSIC_ALBUM -> "album"
+      else -> "children"
+    }
     location = Location(section, title.name, title.id)
     returnTo = null
     stale = false
@@ -398,7 +594,7 @@ class LibraryPanel(
     }
     back.visibility = if (history.isNotEmpty()) View.VISIBLE else View.GONE
     searchRow.visibility = if (location.section == "search") View.VISIBLE else View.GONE
-    pager.visibility = if (location.section == "home") View.GONE else View.VISIBLE
+    pager.visibility = if (location.section == "home" || location.section == "album") View.GONE else View.VISIBLE
     renderControls()
     val active = history.firstOrNull()?.section ?: location.section
     navButtons.forEach { (section, button) ->
@@ -469,6 +665,10 @@ class LibraryPanel(
       loadHome(ticket)
       return
     }
+    if (location.section == "album") {
+      loadAlbum(ticket)
+      return
+    }
     if (location.section == "search" && location.query.isBlank()) {
       loading = false
       progress.visibility = View.GONE
@@ -479,12 +679,15 @@ class LibraryPanel(
     val requested = location.copy()
     submit {
       try {
-        val result = client.page(account, requested.section, requested.parentId,
+        val result = if (requested.section == "music") {
+          requireNotNull(music).albums(requested.page * PAGE_SIZE, PAGE_SIZE)
+        } else client.page(account, requested.section, requested.parentId,
             requested.query, requested.page * PAGE_SIZE, PAGE_SIZE, requested.sort, requested.filter)
         post {
           if (ticket != generation) return@post
           loading = false
           progress.visibility = View.GONE
+          tracks = emptyList()
           items = result.items
           renderGrid()
           showGridStatus(requested, result.more)
@@ -732,7 +935,7 @@ class LibraryPanel(
           if (title.resumeMs > 0) "continue watching" else "",
           if (title.played) "watched" else "", if (title.favorite) "favourite" else "")
           .filter { it.isNotBlank() }.joinToString(", ")
-      setOnClickListener { showDetails(title) }
+      setOnClickListener { if (title.type == MUSIC_ALBUM) openChildren(title) else showDetails(title) }
     }
     val (art, image, placeholder) = artwork(title, 10, compact = true)
     tile.addView(art, linear(-1, artHeight))
@@ -802,6 +1005,7 @@ class LibraryPanel(
 
   private fun typeName(title: Title) = when (title.type) {
     "BoxSet" -> "Collection"
+    MUSIC_ALBUM -> "Album"
     "" -> "Title"
     else -> title.type
   }
@@ -1220,10 +1424,13 @@ class LibraryPanel(
         "series" to "Series",
         "collections" to "Collections",
         "playlists" to "Playlists",
+        "music" to "Music",
         "favorites" to "Favorites",
         "search" to "Search library",
     )
     const val MAX_CAST = 12
+    const val MUSIC_ALBUM = "MusicAlbum"
+    const val VOLUME_STEP = 10
     val CONTAINERS = listOf("Series", "Season", "BoxSet", "Folder", "CollectionFolder", "Playlist")
   }
 }

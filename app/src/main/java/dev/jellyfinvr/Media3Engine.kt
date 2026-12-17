@@ -27,9 +27,13 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-private class SdrRenderers(context: Context, hardwareOnly: Boolean) : DefaultRenderersFactory(context) {
+private class SdrRenderers(
+    context: Context, hardwareOnly: Boolean, private val listening: ListeningProcessor,
+) : DefaultRenderersFactory(context) {
     init {
         // For library originals, a video the hardware can't take fails instead of decoding on
         // the CPU, so the server converts it rather than the battery paying for it.
@@ -38,6 +42,14 @@ private class SdrRenderers(context: Context, hardwareOnly: Boolean) : DefaultRen
                 .filter { !MimeTypes.isVideo(mime) || it.hardwareAccelerated }
         }
     }
+
+    /** The default sink with the listening processor ahead of Media3's own speed processing. */
+    override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
+        DefaultAudioSink.Builder(context)
+            .setEnableFloatOutput(enableFloatOutput)
+            .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+            .setAudioProcessors(arrayOf(listening))
+            .build()
 
     override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory {
         val factory = super.getCodecAdapterFactory()
@@ -71,7 +83,11 @@ class Media3Engine(
     /** Media3 hands cues over as they become current, so there is no lookahead to shift them earlier. */
     override val canDelaySubtitles = false
     private val appContext = context.applicationContext
-    private val player = ExoPlayer.Builder(context, SdrRenderers(context, hardwareOnly)).apply {
+    private val listening = ListeningState()
+    private val listeningProcessor = ListeningProcessor(listening)
+    private val trackSelector = DefaultTrackSelector(context)
+    private val player = ExoPlayer.Builder(context, SdrRenderers(context, hardwareOnly, listeningProcessor)).apply {
+        setTrackSelector(trackSelector)
         PlaybackDefaults(context).buffer.seconds?.let { seconds ->
             val target = seconds * 1000
             setLoadControl(androidx.media3.exoplayer.DefaultLoadControl.Builder()
@@ -169,6 +185,10 @@ class Media3Engine(
 
     override fun onTracksChanged(tracks: Tracks) {
         if (closed) return
+        if (restartingAudio && !tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) {
+            restoreAudio()
+            return
+        }
         missingDecoder(tracks)?.let(::fail)
         // An empty list means nothing has loaded yet (or the source went away), not "no tracks".
         if (!closed && !tracks.isEmpty) onTracks(media3Tracks(tracks))
@@ -467,7 +487,8 @@ class Media3Engine(
             (if (video == null) "colour —" else HdrMapping.describe(sourceTransfer, sourcePrimaries, dolbyVision,
                 outputTransfer, outputPrimaries, "decoder")) + "\n" +
             "audio ${MediaNames.codec(audio?.sampleMimeType) ?: "none"} ${audio?.channelCount?.takeIf { it > 0 } ?: "?"}ch" +
-            "${audioDecoder?.let { " · $it" }.orEmpty()}$output")
+            "${audioDecoder?.let { " · $it" }.orEmpty()}$output" +
+            listeningLine(audio?.channelCount?.takeIf { it > 0 }))
         tick()
         handler.postDelayed(reportTask, 1000)
     }
@@ -493,6 +514,60 @@ class Media3Engine(
     }
 
     override fun setSubtitleDelay(delayMs: Long) = Unit
+
+    /**
+     * Applies to decoded PCM in this engine only. Stereo changes take effect at once; turning
+     * processing on or off for a 5.1/7.1 source restarts the audio renderer, a short gap.
+     */
+    override fun setListening(settings: ListeningSettings) {
+        if (closed) return
+        val next = settings.safe()
+        val before = listening.settings
+        listening.settings = next
+        if (before.processes != next.processes) {
+            // Android's default rule prefers stereo tracks when it can't spatialize; this processor can.
+            trackSelector.setParameters(trackSelector.buildUponParameters()
+                .setConstrainAudioChannelCountToDeviceCapabilities(!next.processes))
+        }
+        if (listeningProcessor.needsReconfigure(next)) restartAudio()
+    }
+
+    override fun setHeadYaw(degrees: Float) {
+        if (degrees.isFinite()) listening.headYaw = degrees
+    }
+
+    private var restartingAudio = false
+    private fun restoreAudio() {
+        if (!closed && restartingAudio) {
+            restartingAudio = false
+            handler.removeCallbacks(restoreAudioTimeout)
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false).build()
+        }
+    }
+
+    private val restoreAudioTimeout = Runnable { restoreAudio() }
+
+    // Wait for the disabled selection before enabling audio again. Immediate changes can coalesce.
+    private fun restartAudio() {
+        val params = player.trackSelectionParameters
+        if (restartingAudio || C.TRACK_TYPE_AUDIO in params.disabledTrackTypes ||
+            !player.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) return
+        restartingAudio = true
+        // Don't leave audio muted if the timeline changes before a track callback arrives.
+        handler.postDelayed(restoreAudioTimeout, 1500)
+        player.trackSelectionParameters = params.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
+    }
+
+    /** Status line for listening, naming whether the processor really has the current source. */
+    private fun listeningLine(channels: Int?): String {
+        val settings = listening.settings
+        if (!settings.processes) return ""
+        val handled = channels != null && ListeningLayout.of(channels) != null
+        val pending = handled && !(listeningProcessor.configuredActive && listeningProcessor.configuredChannels == channels)
+        return "\nlistening " + if (pending) "waiting for the audio to reconfigure"
+            else ListeningSettings.describe(settings, channels)
+    }
 
     override fun setVolume(percent: Int) {
         // A player property, so it holds across sources; set before prepare it avoids a loud start.
