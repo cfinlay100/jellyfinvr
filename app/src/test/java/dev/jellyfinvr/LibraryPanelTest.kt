@@ -89,7 +89,7 @@ class LibraryPanelTest {
     }
 
     private fun open(onPlay: (Title, Boolean) -> Unit = { _, _ -> }, onExpired: () -> Unit = {}): LibraryPanel =
-        LibraryPanel(activity, account, onPlay, {}, {}, onExpired).also {
+        LibraryPanel(activity, account, onPlay, {}, onExpired).also {
             panel = it
             activity.setContentView(it.view)
         }

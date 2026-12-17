@@ -79,6 +79,66 @@ class CinemaRoomTest {
         }
     }
 
+    @Test fun orbitClearsPictureAndControlsAndDimsWithoutMovingParts() {
+        val dark = OrbitRoom.parts(0)
+        val bright = OrbitRoom.parts(100)
+        assertEquals(setOf(Skin.EARTH, Skin.RINGS, Skin.GALAXY, Skin.STARS), bright.map { it.skin }.toSet())
+        assertEquals(4, bright.size)
+        assertTrue(bright.zip(dark).all { (a, b) -> a.sameShape(b) && a.gain > b.gain })
+        // Whole-sky bounds include the viewer. Use the actual triangles instead of the enclosing box.
+        val maxReach = layouts().maxOf { layout ->
+            val corners = CinemaRoom.screenCorners(layout) + CinemaRoom.controlsCorners(layout, false) +
+                CinemaRoom.controlsCorners(layout, true)
+            corners.maxOf { it.length }
+        } + .3f
+        fun clear(points: FloatArray, indices: IntArray) {
+            fun point(i: Int) = P3(points[i*3], points[i*3+1], points[i*3+2])
+            for (i in indices.indices step 3) {
+                val a = point(indices[i])
+                val b = point(indices[i+1])
+                val c = point(indices[i+2])
+                // Every point of the triangle is within one longest edge of a.
+                assertTrue(a.length - maxOf((b-a).length, (c-a).length) > maxReach)
+            }
+        }
+        for (part in bright) {
+            if (part.skin == Skin.STARS) {
+                val field = StarField()
+                clear(field.points, field.indices)
+                assertTrue(field.points.contentEquals(StarField().points))
+            } else {
+                val mesh = RoomSurface(part, part.skin!!)
+                clear(mesh.points, mesh.indices)
+                assertTrue(mesh.uv.all { it in 0f..1f })
+            }
+        }
+    }
+
+    @Test fun galaxyClosesAtTheSeamAndPlanetMarginsDisappear() {
+        for (i in 0..64) {
+            val t = i / 64f
+            assertTrue((SkyLayer.SKY.point(0f, t) - SkyLayer.SKY.point(1f, t)).length < .001f)
+            for (layer in listOf(SkyLayer.EARTH, SkyLayer.SATURN)) {
+                assertEquals(1f, layer.opacity(.5f,.5f))
+                for ((u,v) in listOf(0f to t, 1f to t, t to 0f, t to 1f))
+                    assertEquals(0f, layer.opacity(u,v))
+            }
+        }
+    }
+
+    @Test fun reliefSurfacesStayInsideTheTestedArchitecture() {
+        for (part in CinemaRoom.parts(ScreenLayout())) {
+            val skin = part.skin ?: continue
+            val mesh = RoomSurface(part, skin)
+            val h = part.half
+            assertTrue(mesh.indices.all { it in 0 until mesh.vertices })
+            assertTrue(mesh.points.withIndex().all { (i, n) ->
+                abs(n) <= when (i%3) { 0 -> h.x; 1 -> h.y; else -> h.z } + .0001f
+            })
+            if (skin == Skin.DRAPE) assertTrue(mesh.points.toList().chunked(3).map { it[2] }.distinct().size > 10)
+        }
+    }
+
     @Test fun nothingObstructsThePictureOrSubtitlesInAnyLayoutOrRecline() {
         for (layout in layouts()) {
             val parts = CinemaRoom.parts(layout)
@@ -186,10 +246,9 @@ class CinemaRoomTest {
         assertTrue("$curtain", curtain.r >= 0.12f && curtain.r > 6 * curtain.g && curtain.r > 6 * curtain.b)
         assertTrue("$gold", gold.r >= 0.3f && gold.r > gold.g && gold.g > 1.8f * gold.b)
         assertTrue("$sconce", sconce.r >= 0.6f && sconce.r > sconce.g && sconce.g > sconce.b)
-        // The sconces throw light up the fabric around them.
-        val panel = part(parts, "panel left.1").color
-        assertTrue(part(parts, "glow left.0.1").color.r > part(parts, "glow left.0.0").color.r)
-        assertTrue(part(parts, "glow left.0.0").color.r > panel.r)
+        // The warm pools are in the fabric artwork, with no rectangular glow overlays.
+        assertEquals(Skin.TAPESTRY, part(parts, "panel left.1").skin)
+        assertTrue(parts.none { it.name.startsWith("glow ") })
     }
 
     @Test fun everySurfaceBrightensWithTheHouseLightsWithoutMoving() {

@@ -10,6 +10,7 @@ import com.meta.spatial.toolkit.Box
 import com.meta.spatial.toolkit.Material
 import com.meta.spatial.toolkit.Mesh
 import com.meta.spatial.toolkit.MeshCollision
+import com.meta.spatial.toolkit.RoundedBox
 import com.meta.spatial.toolkit.Scale
 import com.meta.spatial.toolkit.Transform
 import kotlin.math.max
@@ -45,10 +46,10 @@ internal class CinemaStage<T>(
      * Show the room fitted to [layout] with the house lights at [brightness] (0 dark to 100 full),
      * changing only the parts that differ from what is already shown. False if it cannot be built.
      */
-    fun show(layout: ScreenLayout, brightness: Int = CinemaRoom.DEFAULT_BRIGHTNESS): Boolean {
+    fun show(layout: ScreenLayout, brightness: Int = CinemaRoom.DEFAULT_BRIGHTNESS, orbit: Boolean = false): Boolean {
         if (failed) return false
         return try {
-            val wanted = CinemaRoom.parts(layout, brightness)
+            val wanted = if (orbit) OrbitRoom.parts(brightness) else CinemaRoom.parts(layout, brightness)
             if (wanted != built) refit(wanted)
             true
         } catch (e: RuntimeException) {
@@ -122,18 +123,15 @@ internal class CinemaStage<T>(
         /** Boxes are never made thinner than this, so any later size is a finite scale of the first. */
         private const val MIN_HALF = 5e-4f
 
-        /** The headset stage: unlit procedural boxes. */
-        fun spatial(): CinemaStage<Shape> =
-            CinemaStage(::spawnBox, { it.entity.destroy() }, ::updateBox) { message, e -> Log.w(TAG, message, e) }
+        fun spatial(meshes: RoomMeshes): CinemaStage<Shape> =
+            CinemaStage({ spawnBox(it, meshes) }, {
+                meshes.release(it.surface)
+                it.entity.destroy()
+            }, ::updateBox) { message, e -> Log.w(TAG, message, e) }
 
-        /**
-         * A box entity and the half extents its mesh was made with. The mesh is never regenerated:
-         * a new size is a [Scale] of it, so refitting reuses the same entity and geometry.
-         */
-        class Shape(val entity: Entity, val meshHalf: P3)
+        class Shape(val entity: Entity, val meshHalf: P3, val surface: RoomMeshes.Surface?)
 
-        // Unlit: light is baked into each colour, so the look does not depend on scene lighting.
-        private fun material(color: Rgb) = Material(baseColor = Color4(color.r, color.g, color.b, 1f), unlit = true)
+        internal fun material(color: Rgb) = Material(baseColor = Color4(color.r, color.g, color.b, 1f), unlit = true)
 
         private fun meshHalf(part: CinemaPart) = part.half.let { P3(max(it.x, MIN_HALF), max(it.y, MIN_HALF), max(it.z, MIN_HALF)) }
 
@@ -146,24 +144,35 @@ internal class CinemaStage<T>(
             return Scale(Vector3(h.x / m.x, h.y / m.y, h.z / m.z))
         }
 
-        private fun spawnBox(part: CinemaPart): Shape {
+        private fun spawnBox(part: CinemaPart, meshes: RoomMeshes): Shape {
             val h = meshHalf(part)
-            val entity = Entity.create(
-                listOf(
-                    // The room must never take the pointer meant for the panels.
-                    Mesh(Box.URI, hittable = MeshCollision.NoCollision),
-                    Box(Vector3(-h.x, -h.y, -h.z), Vector3(h.x, h.y, h.z)),
-                    material(part.color),
-                    transform(part),
-                    Scale(Vector3(1f, 1f, 1f)),
-                ),
-            )
-            return Shape(entity, h)
+            val surface = part.skin?.let { meshes.reserve(part) }
+            val low = Vector3(-h.x, -h.y, -h.z)
+            val high = Vector3(h.x, h.y, h.z)
+            val radius = part.radius.coerceAtMost(.95f * minOf(h.x, h.y, h.z))
+            try {
+                val entity = Entity.create(buildList {
+                    val uri = surface?.uri ?: if (radius > 0) RoundedBox.URI else Box.URI
+                    add(Mesh(uri, hittable = MeshCollision.NoCollision))
+                    if (surface == null) {
+                        if (radius > 0) add(RoundedBox(low, high, Vector3(radius, radius, radius)))
+                        else add(Box(low, high))
+                        add(material(part.color))
+                    }
+                    add(transform(part))
+                    add(Scale(Vector3(1f, 1f, 1f)))
+                })
+                return Shape(entity, h, surface)
+            } catch (e: Throwable) {
+                meshes.release(surface)
+                throw e
+            }
         }
 
         private fun updateBox(shape: Shape, from: CinemaPart, to: CinemaPart) {
             val components = buildList {
-                if (to.color != from.color) add(material(to.color))
+                if (shape.surface != null) shape.surface.dim(to.gain)
+                else if (to.color != from.color) add(material(to.color))
                 if (!to.sameShape(from)) {
                     add(transform(to))
                     add(scale(shape, to))

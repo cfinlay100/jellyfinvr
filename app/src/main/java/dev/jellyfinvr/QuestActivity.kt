@@ -93,7 +93,8 @@ class QuestActivity : AppSystemActivity() {
   // The surroundings the viewer chose for watching; the browser always shows passthrough.
   private var surroundings = Surroundings.PASSTHROUGH
   private var environment = SurroundingsPlan(passthrough = true, cinema = false)
-  private val cinema = CinemaStage.spatial()
+  private val roomMeshes = RoomMeshes(this)
+  private val cinema = CinemaStage.spatial(roomMeshes)
   private var sceneReady = false
   private var displayLayout = ScreenLayout()
   /** The source's own shape, and the viewer's saved choice of how to show it. */
@@ -128,10 +129,14 @@ class QuestActivity : AppSystemActivity() {
   private var grabbing = false
   private var panelScale = 1f
   private var saveArmed = false
+  private var screenTab = ScreenTab.SIZE
+  private var adjustments: ScreenAdjustments? = null
   private var sizeLabel: TextView? = null
   private var passthroughButton: Button? = null
   private var voidButton: Button? = null
   private var cinemaButton: Button? = null
+  private var orbitButton: Button? = null
+  private var orbit = false
   private var saveButton: Button? = null
   private var resetSlotsButton: Button? = null
   private var slotButtons = emptyMap<PresetSlot, Button>()
@@ -163,6 +168,7 @@ class QuestActivity : AppSystemActivity() {
         subtitleOffset = prefs.getFloat("subtitleOffset", ScreenLayout.DEFAULT_SUBTITLE_OFFSET),
     ).clamped()
     brightness = prefs.getInt("houseLights", 65).coerceIn(0, 100)
+    orbit = prefs.getBoolean("orbit", false)
     customAspect = AspectChoice.CUSTOM.applied(sourceAspect,
         prefs.getFloat(AspectChoice.CUSTOM_PREF, ScreenLayout.BASE_ASPECT))
     cropZoom = prefs.getInt(AspectChoice.CROP_PREF, 100).coerceIn(100, 150)
@@ -174,6 +180,7 @@ class QuestActivity : AppSystemActivity() {
 
   override fun onSceneReady() {
     super.onSceneReady()
+    roomMeshes.register(systemManager.findSystem<com.meta.spatial.toolkit.MeshCreationSystem>())
     sceneReady = true
     scene.setReferenceSpace(ReferenceSpace.LOCAL)
     // The sticks drive focus or zoom. Avoid also scrolling whichever panel the ray crosses.
@@ -206,16 +213,23 @@ class QuestActivity : AppSystemActivity() {
         focused = { wasFocused && sceneReady },
         mode = { panelMode },
         hidden = { controlsCollapsed },
+        updateHead = { if (playback.trackingHead) {
+          val forward = pictureRotation().inverse() * scene.getViewerPose().forward()
+          playback.headYaw(Math.toDegrees(kotlin.math.atan2(forward.x, forward.z).toDouble()).toFloat())
+        } },
         zoomBy = { delta -> runOnUiThread {
           if (sceneReady && wasFocused && panelMode == PanelMode.FLOATING && motion.zoomBy(displayLayout, delta)) {
             placeScreen()
-            if (sizeLabel?.isShown == true) updateSizeLabel()
+            if (adjustments?.isShown == true) updateSizeLabel()
           }
         } },
         action = { command -> runOnUiThread { handleShortcut(command) } },
         grabFrame = ::gripFrame,
         grab = { held, controls -> runOnUiThread { setGrabbing(held, controls) } },
         move = { delta -> runOnUiThread { movePanel(delta) } },
+        handsChanged = { hands -> runOnUiThread {
+          controlEntity?.setComponent(Panel(if (hands) CONTROLS_HAND_PANEL else CONTROLS_PANEL))
+        } },
     ))
     layoutScene()
   }
@@ -326,25 +340,12 @@ class QuestActivity : AppSystemActivity() {
                 attachCurved(subtitleShape, panel)
               },
           ),
-          ViewPanelRegistration(
-              CONTROLS_PANEL,
-              dynamicViewCreator = { _, ctx -> controlsView(ctx) },
-              settingsCreator = {
-                UIPanelSettings(
-                    shape = QuadShapeOptions(width = ScreenLayout.CONTROLS_WIDTH, height = ScreenLayout.CONTROLS_HEIGHT),
-                    display = DpDisplayOptions(width = 1200f, height = 720f),
-                    // The SDK default also clicks with A/X, which are dedicated transport keys.
-                    input = PanelInputOptions(clickButtons = ButtonBits.ButtonTriggerL or ButtonBits.ButtonTriggerR),
-                )
-              },
-              panelSetupWithRootView = { _, panel, _ ->
-                // Video uses layer 0 and captions layer 1. The panel mask must also clear nearer cinema
-                // geometry, while retaining the normal transparent pixels and pointer rendering.
-                panel.panelShapeConfig?.layerConfig?.zIndex = CONTROLS_LAYER // Retain priority on surface resize.
-                panel.layer?.setZIndex(CONTROLS_LAYER)
-                panel.materials?.forEach { it.setDepthTest(DepthTest.ALWAYS) }
-              },
-          ),
+          controlsRegistration(CONTROLS_PANEL,
+              // The SDK default also clicks with A/X, which are dedicated transport keys.
+              ButtonBits.ButtonTriggerL or ButtonBits.ButtonTriggerR),
+          // A hand pinch arrives as A/X rather than a trigger; this copy is shown while hands are tracked.
+          controlsRegistration(CONTROLS_HAND_PANEL, ButtonBits.ButtonTriggerL or ButtonBits.ButtonTriggerR or
+              ButtonBits.ButtonA or ButtonBits.ButtonX),
       )
 
   // Pause when the system menu takes focus (FOCUSED -> VISIBLE); do not auto-resume.
@@ -359,6 +360,7 @@ class QuestActivity : AppSystemActivity() {
     } else if (lostFocus) {
       setGrabbing(false)
       playback.pause()
+      home?.pauseMusic()
     }
   }
 
@@ -423,12 +425,22 @@ class QuestActivity : AppSystemActivity() {
 
   private fun controlsView(ctx: Context): View {
     val frame = FrameLayout(ctx)
-    val screen = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
     val room = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
     deck?.exit()
     val controls = playback.controls()
-    (controls.parent as? ViewGroup)?.removeView(controls)
+    for (view in listOf(controls, playback.picture, playback.listening)) {
+      (view.parent as? ViewGroup)?.removeView(view)
+    }
 
+    fun LinearLayout.section(name: String) {
+      addView(TextView(ctx).apply {
+        text = name
+        textSize = 18f
+        typeface = DeckStyle.MEDIUM
+        setTextColor(DeckStyle.CYAN)
+        setPadding(dp(ctx, 8f), dp(ctx, 12f), 0, dp(ctx, 4f))
+      })
+    }
     fun LinearLayout.line(block: LinearLayout.() -> Unit) {
       addView(
           LinearLayout(ctx).apply {
@@ -463,24 +475,29 @@ class QuestActivity : AppSystemActivity() {
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
       setPadding(8, 0, 8, 8)
     }
+    val screen = ScreenPages(ctx) { tab ->
+      screenTab = tab
+      armSave(false)
+      armControls(false)
+      updateSizeLabel()
+    }
+    val sizing = screen[ScreenTab.SIZE]
+    val fit = screen[ScreenTab.FIT]
+    val placement = screen[ScreenTab.CONTROLS]
+    val slots = screen[ScreenTab.PRESETS]
     screen.addView(sizeLabel)
-    fun resize(delta: Float) {
-      val size = motion.layout(displayLayout, panelMode).size + delta
-      motion.clearZoom()
-      adjust { it.copy(size = size) }
-    }
-    screen.line {
-      tap("Smaller") { resize(-ScreenLayout.SIZE_STEP) }
-      tap("Larger") { resize(+ScreenLayout.SIZE_STEP) }
-      tap("Nearer") { adjust { it.copy(distance = it.distance - ScreenLayout.DISTANCE_STEP) } }
-      tap("Farther") { adjust { it.copy(distance = it.distance + ScreenLayout.DISTANCE_STEP) } }
-    }
-    screen.line {
-      tap("Tilt down") { adjust { it.copy(elevation = it.elevation - ScreenLayout.ELEVATION_STEP) } }
-      tap("Tilt up") { adjust { it.copy(elevation = it.elevation + ScreenLayout.ELEVATION_STEP) } }
-      tap("Subs nearer") { moveSubtitles(-DEPTH_STEP) }
-      tap("Subs farther") { moveSubtitles(DEPTH_STEP) }
-      tap("Reset") {
+    adjustments = ScreenAdjustments(ctx,
+        resize = { size -> motion.clearZoom(); adjust { it.copy(size = size) } },
+        distance = { metres -> adjust { it.copy(distance = metres) } },
+        tilt = { degrees -> adjust { it.copy(elevation = degrees) } })
+    sizing.addView(adjustments)
+    sizing.line {
+      zoomResetButton = tap("100%") {
+        motion.resetZoom()
+        placeScreen()
+        updateSizeLabel()
+      }
+      tap("Reset screen") {
         setCurve(ScreenCurve.FLAT)
         motion.clearZoom()
         motion.centre(panelMode)
@@ -498,19 +515,31 @@ class QuestActivity : AppSystemActivity() {
       adjust { it.copy(aspect = choice.applied(sourceAspect, customAspect)) }
       applyVideoCrop()
     }
-    screen.line {
+    fit.section("Aspect ratio")
+    fit.line {
       aspectButtons = AspectChoice.entries.filter { it != AspectChoice.CUSTOM }.associateWith { choice ->
         tap(choice.label) { picture(choice, zoom = if (choice == AspectChoice.ORIGINAL) 100 else cropZoom) }
       }
     }
-    screen.line {
+    val customFit = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    fit.line {
+      tap("Custom ratio and crop") {
+        customFit.visibility = if (customFit.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+      }
+    }
+    fit.addView(customFit)
+    customFit.visibility = if (aspectChoice == AspectChoice.CUSTOM || cropZoom != 100) View.VISIBLE else View.GONE
+    customFit.line {
       tap("Narrower") { picture(AspectChoice.CUSTOM, displayLayout.aspect - .05f) }
       customLabel = tap("Custom") { picture(AspectChoice.CUSTOM) }
       tap("Wider") { picture(AspectChoice.CUSTOM, displayLayout.aspect + .05f) }
       cropButton = tap("Crop") { picture(aspectChoice, zoom = if (cropZoom >= 150) 100 else cropZoom + 10) }
     }
-    screen.line {
+    slots.section("Viewing presets")
+    slots.line {
       slotButtons = PresetSlot.values().associateWith { slot -> tap(slot.label) { usePreset(slot) } }
+    }
+    slots.line {
       saveButton = tap("Save…") { armSave(!saveArmed) }
       resetSlotsButton = tap("Reset slots") {
         presets.resetAll()
@@ -518,18 +547,22 @@ class QuestActivity : AppSystemActivity() {
         updateLabels("Couch, desk and bed restored to defaults")
       }
     }
-    screen.line {
+    placement.section("Playback bar")
+    placement.line {
       moveButton = tap("Move controls") { armControls(!moveControlsOnly) }
       tap("Reset controls") {
         armControls(false)
         motion.resetControls(panelMode)
         placeControls()
       }
-      zoomResetButton = tap("100%") {
-        motion.resetZoom()
-        placeScreen()
-        updateSizeLabel()
-      }
+    }
+    placement.section("Subtitle depth")
+    placement.line {
+      tap("Nearer") { moveSubtitles(-DEPTH_STEP) }
+      tap("Farther") { moveSubtitles(DEPTH_STEP) }
+    }
+    fit.section("Curvature")
+    fit.line {
       tap("Flatter") { setCurve(ScreenCurve.step(curve, -1)) }
       tap("More curve") { setCurve(ScreenCurve.step(curve, +1)) }
     }
@@ -546,7 +579,8 @@ class QuestActivity : AppSystemActivity() {
     room.line {
       passthroughButton = tap(Surroundings.PASSTHROUGH.label) { choose(Surroundings.PASSTHROUGH) }
       voidButton = tap(Surroundings.VOID.label) { choose(Surroundings.VOID) }
-      cinemaButton = tap(Surroundings.CINEMA.label) { choose(Surroundings.CINEMA) }
+      cinemaButton = tap(Surroundings.CINEMA.label) { chooseCinema(false) }
+      orbitButton = tap("Orbit") { chooseCinema(true) }
     }
     lights = HouseLights(ctx, brightness) { level ->
       if (brightness != level) {
@@ -674,7 +708,7 @@ class QuestActivity : AppSystemActivity() {
           placed(screenShape, settings, settings.distance, 1f, SCREEN_WIDTH, SCREEN_HEIGHT))
     }
     // The room grows to clear the picture; a failed refit drops to the void.
-    if (cinema.shown && !cinema.show(settings, brightness)) applyEnvironment()
+    if (cinema.shown && !cinema.show(settings, brightness, orbit)) applyEnvironment()
   }
 
   /** Instant switch: only the passthrough layer and the cinema's own entities change, playback is untouched. */
@@ -689,10 +723,16 @@ class QuestActivity : AppSystemActivity() {
     applyEnvironment()
   }
 
+  private fun chooseCinema(space: Boolean) {
+    orbit = space
+    prefs.edit().putBoolean("orbit", orbit).apply()
+    choose(Surroundings.CINEMA)
+  }
+
   private fun applyEnvironment() {
     // Browsing always shows the room so the library can be used safely; watching uses the choice.
     var plan = SurroundingsPlan.of(watching, surroundings, cinemaAvailable = !cinema.failed)
-    if (plan.cinema && !cinema.show(displayLayout, brightness)) {
+    if (plan.cinema && !cinema.show(displayLayout, brightness, orbit)) {
       plan = SurroundingsPlan.of(watching, surroundings, cinemaAvailable = false)
     }
     if (!plan.cinema) cinema.hide()
@@ -787,9 +827,11 @@ class QuestActivity : AppSystemActivity() {
       val active = theatreTint(ACTIVE_TINT)
       val idle = theatreTint(BUTTON_TINT)
       val current = environment.shown
+      lights?.orbit(orbit)
       lights?.visibility = if (environment.cinema) View.VISIBLE else View.GONE
       roomNote?.text = when {
         watching && surroundings == Surroundings.CINEMA && !environment.cinema -> "Cinema unavailable. Select Cinema to retry."
+        environment.cinema && orbit -> "Adjust the sky without changing picture brightness."
         environment.cinema -> "Adjust the auditorium lighting without changing picture brightness."
         else -> "Choose Cinema to adjust the house lights."
       }
@@ -799,7 +841,8 @@ class QuestActivity : AppSystemActivity() {
       aspectButtons.forEach { (choice, button) -> button.backgroundTintList = if (choice == aspectChoice) active else idle }
       passthroughButton?.backgroundTintList = if (current == Surroundings.PASSTHROUGH) active else idle
       voidButton?.backgroundTintList = if (current == Surroundings.VOID) active else idle
-      cinemaButton?.backgroundTintList = if (current == Surroundings.CINEMA) active else idle
+      cinemaButton?.backgroundTintList = if (current == Surroundings.CINEMA && !orbit) active else idle
+      orbitButton?.backgroundTintList = if (current == Surroundings.CINEMA && orbit) active else idle
       moveButton?.visibility = if (environment.cinema) View.GONE else View.VISIBLE
       zoomResetButton?.visibility = if (environment.cinema) View.GONE else View.VISIBLE
       updateSizeLabel(note)
@@ -808,17 +851,45 @@ class QuestActivity : AppSystemActivity() {
 
   private fun updateSizeLabel(note: String? = null) {
     val label = sizeLabel ?: return
-    val text = if (moveControlsOnly) "Hold either grip to move the controls. Release to link them here." else note ?: "%.0f%%  ·  %.2f m away  ·  tilt %.0f°  ·  %s  ·  subtitles %.2f m".format(
-        motion.layout(displayLayout, panelMode).size * 100, displayLayout.distance, displayLayout.elevation,
-        ScreenCurve.label(shownCurve), displayLayout.subtitleDistance)
+    adjustments?.display(motion.layout(displayLayout, panelMode))
+    val text = when {
+      moveControlsOnly -> "Hold either grip to move the controls. Release to link them here."
+      note != null -> note
+      screenTab == ScreenTab.CONTROLS ->
+          "Subtitles  %.2f m away".format(displayLayout.subtitleDistance)
+      screenTab == ScreenTab.FIT ->
+          "Screen  ${ScreenCurve.label(shownCurve)}"
+      else -> ""
+    }
     if (label.text != text) label.text = text
   }
+
+  private fun controlsRegistration(id: Int, clickButtons: Int) =
+    ViewPanelRegistration(
+        id,
+        dynamicViewCreator = { _, ctx -> controlsView(ctx) },
+        settingsCreator = {
+          UIPanelSettings(
+              shape = QuadShapeOptions(width = ScreenLayout.CONTROLS_WIDTH, height = ScreenLayout.CONTROLS_HEIGHT),
+              display = DpDisplayOptions(width = 1200f, height = 720f),
+              input = PanelInputOptions(clickButtons = clickButtons),
+          )
+        },
+        panelSetupWithRootView = { _, panel, _ ->
+          // Video uses layer 0 and captions layer 1. The panel mask must also clear nearer cinema
+          // geometry, while retaining the normal transparent pixels and pointer rendering.
+          panel.panelShapeConfig?.layerConfig?.zIndex = CONTROLS_LAYER // Retain priority on surface resize.
+          panel.layer?.setZIndex(CONTROLS_LAYER)
+          panel.materials?.forEach { it.setDepthTest(DepthTest.ALWAYS) }
+        },
+    )
 
   companion object {
     // Panel registration ids are plain ints in the official samples; they need not be R.id values.
     private const val VIDEO_PANEL = 1001
     private const val SUBTITLE_PANEL = 1002
     private const val CONTROLS_PANEL = 1003
+    private const val CONTROLS_HAND_PANEL = 1004
 
     private const val SCREEN_DISTANCE = 3.0f
     private const val SCREEN_WIDTH = 3.2f
@@ -832,7 +903,7 @@ class QuestActivity : AppSystemActivity() {
     private const val TAP_HEIGHT_DP = 80f
     private const val TAP_TEXT_SP = 22f
     private const val SAVE_TIMEOUT_MS = 8000L
-    private val BUTTON_TINT = Color.rgb(32, 46, 65)
-    private val ACTIVE_TINT = Color.rgb(5, 102, 131)
+    private val BUTTON_TINT = DeckStyle.SURFACE
+    private val ACTIVE_TINT = DeckStyle.CYAN_DEEP
   }
 }

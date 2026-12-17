@@ -84,14 +84,7 @@ internal class TrackChooser(
             }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.2f))
             if (state.playing) {
                 val delay = state.delayMs
-                if (delay == null) {
-                    addView(TextView(context).apply {
-                        text = if (state.kind == TrackKind.AUDIO) "Audio delay needs mpv" else "Subtitle delay needs mpv"
-                        textSize = 17f
-                        setTextColor(DeckStyle.MUTED)
-                        maxLines = 1
-                    }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 3f))
-                } else {
+                if (delay != null) {
                     tap("−0.5 s", 0.8f) { onDelay(-TrackUi.DELAY_JUMP_MS) }
                     tap("−0.1 s", 0.8f) { onDelay(-TrackUi.DELAY_STEP_MS) }
                     // Tapping the current delay puts it back to zero.

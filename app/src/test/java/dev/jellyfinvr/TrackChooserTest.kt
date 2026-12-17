@@ -72,9 +72,9 @@ class TrackChooserTest {
         assertEquals(listOf(100L, -500L, 0L), delays)
     }
 
-    @Test fun engineWithoutDelaySaysSoInsteadOfOfferingIt() {
+    @Test fun engineWithoutDelayOmitsUnavailableControls() {
         chooser.show(TrackChooser.State(TrackKind.SUBTITLE, playing = true, known = true, tracks = emptyList(), delayMs = null))
-        assertTrue("Subtitle delay needs mpv" in texts())
+        assertTrue(texts().none { it.contains("mpv") })
         assertTrue("This video has no subtitle tracks." in texts())
         assertTrue(views().filterIsInstance<Button>().none { it.text.startsWith("+0.1") })
         // Off is still there (and current).

@@ -35,6 +35,12 @@ AUTH = ('MediaBrowser Client="JellyfinVRFixture", Device="Fixture", '
         'DeviceId="fixture-setup", Version="1"')
 # Six minutes clears Jellyfin's five-minute minimum for resume points. The film has two chapters, an NFO with a tagline, genre and actor, and a local trailer.
 MEDIA = f"""set -e
+mkdir -p /media/Music/Test/Transit
+for track in 1 2; do
+  {FFMPEG} -nostdin -loglevel error -f lavfi -i "sine=frequency=$((220 * track)):duration=8" \
+    -metadata artist=Test -metadata album=Transit -metadata title="Note $track" -metadata track="$track" \
+    -c:a libmp3lame -b:a 96k "/media/Music/Test/Transit/0$track.mp3"
+done
 mkdir -p "/media/Movies/Signal (2025)" "/media/Shows/Orbit/Season 01"
 printf ';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=120000\ntitle=Opening\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=120000\nEND=360000\ntitle=Heist\n' > /tmp/chapters.txt
 {FFMPEG} -nostdin -hide_banner -loglevel error -threads 1 \
@@ -182,7 +188,7 @@ def configure(server, password):
     login = server.call("/Users/AuthenticateByName",
                         {"Username": USER, "Pw": password})
     server.auth = f'{AUTH}, Token="{login["AccessToken"]}"'
-    for name, kind in (("Movies", "movies"), ("Shows", "tvshows")):
+    for name, kind in (("Movies", "movies"), ("Shows", "tvshows"), ("Music", "music")):
         server.call(f"/Library/VirtualFolders?name={name}&collectionType={kind}"
                     f"&paths=%2Fmedia%2F{name}&refreshLibrary=false",
                     {"LibraryOptions": QUIET_LIBRARY})
@@ -224,7 +230,8 @@ def run_gradle(port, password):
                JVR_FIXTURE_PORT=str(port), JVR_FIXTURE_PASSWORD=password)
     started = time.time()
     subprocess.run(GRADLE, cwd=ROOT, env=env, check=True)
-    return check_results(RESULT, started)
+    sync = RESULT.with_name("TEST-dev.jellyfinvr.SyncFixtureTest.xml")
+    return {"library": check_results(RESULT, started), "sync": check_results(sync, started)}
 
 
 def stop(_signum, _frame):

@@ -45,7 +45,7 @@ class JellyfinClientTest {
         """
         {"User":{"Name":"alice","ServerId":"f00dbabef00dbabef00dbabef00dbabe","Id":"$userId",
           "HasPassword":true,"Policy":{"IsAdministrator":false}},
-         "SessionInfo":{"Id":"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b","UserId":"$userId","Client":"JellyfinVR",
+         "SessionInfo":{"Id":"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b","UserId":"$userId","Client":"Finema",
           "DeviceId":"$deviceId","DeviceName":"Quest","ApplicationVersion":"0.1"},
          "AccessToken":"$accessToken","ServerId":"f00dbabef00dbabef00dbabef00dbabe"}
         """.trimIndent(),
@@ -102,7 +102,7 @@ class JellyfinClientTest {
         assertEquals("alice", body.getString("Username"))
         assertEquals("p\"ss wörd", body.getString("Pw"))
         assertEquals(
-            """MediaBrowser Client="JellyfinVR", Device="Quest", DeviceId="$deviceId", Version="0.1"""",
+            """MediaBrowser Client="Finema", Device="Quest", DeviceId="$deviceId", Version="${BuildConfig.VERSION_NAME}"""",
             sent.authorization(),
         )
     }
@@ -134,7 +134,7 @@ class JellyfinClientTest {
     }
 
     @Test fun quickConnectPollsUntilApprovedThenSignsIn() {
-        server.enqueue(json("""{"Authenticated":false,"Secret":"5f1c2e3d4b5a69788796a5b4c3d2e1f05f1c2e3d4b5a69788796a5b4c3d2e1f0","Code":"493817","DeviceId":"$deviceId","DeviceName":"Quest","AppName":"JellyfinVR","AppVersion":"0.1","DateAdded":"2026-12-16T00:00:00Z"}"""))
+        server.enqueue(json("""{"Authenticated":false,"Secret":"5f1c2e3d4b5a69788796a5b4c3d2e1f05f1c2e3d4b5a69788796a5b4c3d2e1f0","Code":"493817","DeviceId":"$deviceId","DeviceName":"Quest","AppName":"Finema","AppVersion":"0.1","DateAdded":"2026-12-16T00:00:00Z"}"""))
         val link = client.beginQuickConnect()
         assertEquals("493817", link.code)
         val initiate = server.takeRequest()
@@ -179,7 +179,7 @@ class JellyfinClientTest {
         assertEquals("Overview", sent.query("fields"))
         assertFalse(sent.path!!.contains(token))
         assertEquals(
-            """MediaBrowser Client="JellyfinVR", Device="Quest", DeviceId="$deviceId", Version="0.1", Token="$token"""",
+            """MediaBrowser Client="Finema", Device="Quest", DeviceId="$deviceId", Version="${BuildConfig.VERSION_NAME}", Token="$token"""",
             sent.authorization(),
         )
 

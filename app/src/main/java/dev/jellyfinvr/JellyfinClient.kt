@@ -581,7 +581,7 @@ class JellyfinClient(server: String, val deviceId: String) {
 
     private fun authorization(device: String, token: String?): String {
         val token = if (token == null) "" else """, Token="$token""""
-        return """MediaBrowser Client="JellyfinVR", Device="Quest", DeviceId="$device", Version="$VERSION"$token"""
+        return """MediaBrowser Client="Finema", Device="Quest", DeviceId="$device", Version="$VERSION"$token"""
     }
 
     private fun account(json: JSONObject): Account {
@@ -603,7 +603,7 @@ class JellyfinClient(server: String, val deviceId: String) {
 
     companion object {
         const val SESSION_EXPIRED = "Session expired"
-        private const val VERSION = "0.1"
+        private const val VERSION = BuildConfig.VERSION_NAME
         private const val MAX_PAGE = 200
         private const val MAX_QUERY = 200
         private const val IMAGE_WIDTH = 720

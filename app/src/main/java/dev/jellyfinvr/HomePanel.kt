@@ -1,7 +1,6 @@
 package dev.jellyfinvr
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
@@ -47,15 +46,15 @@ internal class HomePanel(
     private var library: LibraryPanel? = null
     private var generation = 0
     private var closed = false
-    private val mint = Color.rgb(114, 234, 221)
-    private val white = Color.rgb(236, 242, 255)
-    private val muted = Color.rgb(172, 190, 211)
-    private val ink = Color.rgb(12, 20, 34)
+    private val mint = DeckStyle.CYAN
+    private val white = DeckStyle.TEXT
+    private val muted = DeckStyle.MUTED
+    private val ink = DeckStyle.INK
     private fun dp(n: Int) = (n * context.resources.displayMetrics.density).toInt()
 
     init {
         view.setBackgroundColor(ink)
-        view.addView(label("Opening JellyfinVR…", 26))
+        view.addView(label("Opening Finema…", 26))
         val initial = generation
         worker.execute {
             val result = runCatching { store.read() }
@@ -87,7 +86,10 @@ internal class HomePanel(
         textSize = 19f
         minHeight = dp(56)
         setTextColor(if (primary) ink else white)
-        background = box(if (primary) mint else Color.rgb(36, 54, 79))
+        background = box(DeckStyle.TEXT)
+        backgroundTintList = if (primary) DeckStyle.accentTint() else theatreTint(DeckStyle.SURFACE)
+        typeface = DeckStyle.MEDIUM
+        stateListAnimator = null
         setPadding(dp(20), dp(10), dp(20), dp(10))
         setOnClickListener { onClick() }
     }
@@ -126,7 +128,7 @@ internal class HomePanel(
         }
         val form = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = box(Color.rgb(21, 33, 52))
+            background = box(DeckStyle.PANEL)
             setPadding(dp(30), dp(22), dp(30), dp(22))
         }
         view.addView(row)
@@ -212,12 +214,21 @@ internal class HomePanel(
 
         connect.setOnClickListener { signIn(true) }
         login.setOnClickListener { signIn(false) }
-        left.line(label("JellyfinVR", 46).apply { setTypeface(typeface, Typeface.BOLD) })
-        left.line(label("Watch in passthrough or switch to a dark background.", 22, muted))
+        left.line(label("Finema", 46).apply { setTypeface(typeface, Typeface.BOLD) })
+        left.line(label("Watch in your room, settle into Cinema or take a seat in Orbit.", 22, muted))
         val clip = action("Play 30-second test clip", true) { accounts(); demo() }
         start = clip
         left.line(clip)
-        left.line(action("Open playback lab") { accounts(); lab() })
+        val labButton = action("Open playback lab") { accounts(); lab() }.apply { visibility = View.GONE }
+        val advanced = action("Developer options") {}
+        advanced.setOnClickListener {
+            val expand = labButton.visibility != View.VISIBLE
+            labButton.visibility = if (expand) View.VISIBLE else View.GONE
+            advanced.text = if (expand) "Hide developer options" else "Developer options"
+        }
+        left.line(advanced)
+        left.line(labButton)
+        left.line(action("Open-source licences") { licences() })
         if (profiles.isNotEmpty()) left.line(label("Saved profiles", 23))
         profiles.forEach { account ->
             val profile = LinearLayout(context)
@@ -238,6 +249,34 @@ internal class HomePanel(
         form.line(login)
         form.line(feedback)
         form.line(cancel)
+    }
+
+    /** Shows the bundled open-source notices; Back returns to the accounts screen. */
+    private fun licences() {
+        if (closed) return
+        view.removeAllViews()
+        generation++
+        val page = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(50), dp(28), dp(50), dp(28))
+        }
+        val back = action("Back") { accounts() }
+        val heading = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+        heading.addView(back)
+        heading.addView(label("Open-source licences", 30).apply { setPadding(dp(24), 0, 0, 0) })
+        page.line(heading)
+        val text = runCatching { context.assets.open("licenses.txt").bufferedReader().use { it.readText() } }
+            .getOrDefault("Licence notices are unavailable in this build.")
+        val body = label(text, 16, white).apply { setTextIsSelectable(false) }
+        val scroll = ScrollView(context).apply {
+            background = box(DeckStyle.PANEL)
+            setPadding(dp(28), dp(18), dp(28), dp(18))
+            addView(body)
+        }
+        page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        view.addView(page, FrameLayout.LayoutParams(-1, -1))
+        start = back
+        accountsBack = { accounts() }
     }
 
     private fun select(account: Account) {
@@ -279,8 +318,9 @@ internal class HomePanel(
         accountsBack = null
         library?.close()
         view.removeAllViews()
-        val panel = LibraryPanel(context, account, { title, resume -> play(account, title, resume) },
-            { accounts() }, lab, {
+        // Music in the library gives way to a video or the playback lab.
+        val panel = LibraryPanel(context, account, { title, resume -> pauseMusic(); play(account, title, resume) },
+            { accounts() }, {
                 profiles = profiles - account
                 val remaining = profiles
                 worker.execute { runCatching { store.write(remaining) } }
@@ -296,6 +336,15 @@ internal class HomePanel(
     }
 
     fun refresh() = library?.refresh()
+
+    /**
+     * Pauses the library's music, if any is playing; the viewer resumes it from the music bar.
+     * Call on the main thread, such as when the app loses focus. Leaving the library (sign-out,
+     * switching profile or [close]) stops the music altogether.
+     */
+    fun pauseMusic() {
+        library?.pauseMusic()
+    }
 
     /**
      * Moves or activates the controller highlight on the visible screen for a D-pad key code

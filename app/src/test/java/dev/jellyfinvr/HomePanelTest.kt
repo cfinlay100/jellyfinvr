@@ -161,6 +161,17 @@ class HomePanelTest {
             try {
                 waitFor { find("Play 30-second") != null }
                 snapshot(panel.view, "connect")
+                assertFalse(find("Open playback lab")!!.isShown)
+                find("Developer options")!!.performClick()
+                assertTrue(find("Open playback lab")!!.isShown)
+                find("Hide developer options")!!.performClick()
+                assertFalse(find("Open playback lab")!!.isShown)
+                find("Open-source licences")!!.performClick()
+                waitFor { find("Finema open-source notices") != null }
+                assertTrue(find("Finema open-source notices")!!.text.contains("GNU LESSER GENERAL PUBLIC LICENSE"))
+                snapshot(panel.view, "licences")
+                panel.goBack()
+                waitFor { find("Play 30-second") != null }
                 find("Play 30-second")!!.performClick()
                 assertTrue(demo)
                 val fields = panel.view.descendants().filterIsInstance<EditText>().toList()

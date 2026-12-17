@@ -14,6 +14,10 @@ internal enum class BufferChoice(val label: String, val seconds: Int?) {
 internal class PlaybackDefaults(context: Context) {
     private val prefs = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
 
+    var alternatePlayer: Boolean
+        get() = prefs.getBoolean("alternatePlayer", false)
+        set(value) = prefs.edit().putBoolean("alternatePlayer", value).apply()
+
     var autoFallback: Boolean
         get() = prefs.getBoolean("autoFallback", true)
         set(value) = prefs.edit().putBoolean("autoFallback", value).apply()

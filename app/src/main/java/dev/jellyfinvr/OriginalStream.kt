@@ -38,7 +38,7 @@ class OriginalStream(server: String, item: String, token: String, deviceId: Stri
         val upstream = base.newBuilder().addPathSegments("Videos/$id/stream")
             .addQueryParameter("Static", "true").build()
         request = Request.Builder().url(upstream)
-            .header("Authorization", """MediaBrowser Client="JellyfinVR", Device="Quest", DeviceId="$deviceId", Version="0.1", Token="$token"""".trim())
+            .header("Authorization", """MediaBrowser Client="Finema", Device="Quest", DeviceId="$deviceId", Version="${BuildConfig.VERSION_NAME}", Token="$token"""".trim())
             .header("Accept-Encoding", "identity").build()
         listener = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
         url = "http://127.0.0.1:${listener.localPort}$path"

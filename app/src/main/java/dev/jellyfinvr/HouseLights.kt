@@ -14,6 +14,15 @@ internal class HouseLights(context: Context, initial: Int, applyLevel: (Int) -> 
         setTextColor(Color.rgb(255, 218, 161))
         minEms = 11
     }
+    private var caption = "House lights"
+    fun orbit(enabled: Boolean) {
+        caption = if (enabled) "Sky brightness" else "House lights"
+        val bar = getChildAt(1) as SeekBar
+        label.text = "$caption   ${bar.progress}%"
+        label.setTextColor(if (enabled) DeckStyle.CYAN else Color.rgb(255, 218, 161))
+        bar.contentDescription = caption
+    }
+
     init {
         gravity = Gravity.CENTER_VERTICAL
         minimumHeight = (88 * resources.displayMetrics.density).toInt()
@@ -21,12 +30,12 @@ internal class HouseLights(context: Context, initial: Int, applyLevel: (Int) -> 
         addView(SeekBar(context).apply {
             max = 100
             progress = initial.coerceIn(0, 100)
-            label.text = "House lights   $progress%"
+            label.text = "$caption   $progress%"
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 private var dragging = false
                 override fun onStartTrackingTouch(bar: SeekBar) { dragging = true }
                 override fun onProgressChanged(bar: SeekBar, value: Int, user: Boolean) {
-                    label.text = "House lights   $value%"
+                    label.text = "$caption   $value%"
                     if (user && !dragging) applyLevel(value)
                 }
                 override fun onStopTrackingTouch(bar: SeekBar) {

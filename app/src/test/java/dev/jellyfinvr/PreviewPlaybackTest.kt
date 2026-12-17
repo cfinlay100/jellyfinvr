@@ -194,7 +194,7 @@ class PreviewPlaybackTest {
         assertEquals(listOf("chapter 0", "chapter 1", "chapter 2"), servers.single().asked)
 
         // Reopening uses the cache; a missing still isn't asked for again.
-        tap("Chapters")
+        tap("Done")
         tap("Chapters")
         assertEquals(3, servers.single().asked.size)
     }

@@ -102,7 +102,7 @@ internal class CompatibilityStream(
         require(item.matches(Regex("[0-9a-f]{32}")))
         require(userId.replace("-", "").matches(Regex("[0-9a-fA-F]{32}")))
         require(token.matches(SAFE) && deviceId.matches(SAFE))
-        auth = """MediaBrowser Client="JellyfinVR", Device="Quest", DeviceId="$deviceId", Version="0.1", Token="$token""""
+        auth = """MediaBrowser Client="Finema", Device="Quest", DeviceId="$deviceId", Version="${BuildConfig.VERSION_NAME}", Token="$token""""
         listener = ServerSocket(0, MAX_CONNECTIONS, InetAddress.getByName("127.0.0.1"))
         url = "http://127.0.0.1:${listener.localPort}/$secret/$MASTER"
         kotlin.concurrent.thread(name = "compat-stream-accept", isDaemon = true) { accept() }

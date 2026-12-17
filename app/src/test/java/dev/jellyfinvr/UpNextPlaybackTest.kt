@@ -113,6 +113,24 @@ class UpNextPlaybackTest {
         idle()
     }
 
+    @Test fun libraryDiagnosticsAreOptionalAndStayOffTheCompactBar() {
+        open(first)
+        assertFalse(buttons().any { it in listOf("mpv", "Media3", "Compatibility") })
+        assertFalse("Show diagnostics" in buttons())
+        assertFalse("Remux" in buttons())
+        assertTrue("SyncPlay" in buttons())
+        controller.showAdvanced(true)
+        assertTrue("Remux" in buttons())
+        assertTrue("Show diagnostics" in buttons())
+        tap("Show diagnostics")
+        assertTrue("Hide diagnostics" in buttons())
+        controller.compact(true)
+        assertFalse(buttons().any { it.endsWith("diagnostics") })
+        controller.compact(false)
+        tap("Hide diagnostics")
+        assertTrue("Show diagnostics" in buttons())
+    }
+
     @Test fun skipsIntroAndCreditsFromServerMarkers() {
         extras[first.id] = PlaybackController.Extras(
             listOf(Segment(Segment.Kind.INTRO, 5_000, 90_000), Segment(Segment.Kind.OUTRO, 3_300_000, 3_400_000)), null)
@@ -202,7 +220,7 @@ class UpNextPlaybackTest {
         assertEquals("12:34   Heist", lit())
         engine.onTime(2_100_000, 3_600_000, false)
         assertEquals("33:20   Chapter 3", lit())
-                tap("33:20   Chapter 3")
+        tap("33:20   Chapter 3")
         assertEquals(listOf(2_000_000L), engine.seeks)
         assertFalse("12:34   Heist" in buttons())
 
@@ -223,6 +241,7 @@ class UpNextPlaybackTest {
         }
         controller.compatibility = { _, _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
         open(first)
+        controller.showAdvanced(true)
         tap("Remux")
         settle { engines.size == 2 }
         assertFalse(buttons().any { it.startsWith("Converted:") })
@@ -250,10 +269,12 @@ class UpNextPlaybackTest {
         settle { engines.isNotEmpty() }
         assertTrue(requests.isEmpty())
         assertFalse(controller.strictHardware())
+        controller.showAdvanced(true)
         assertTrue("Original only" in buttons())
         assertFalse(buttons().any { it.startsWith("Converted:") })
         tap("Original only")
         open(second)
+        controller.showAdvanced(true)
         settle { "Compatibility ✓" in buttons() }
         assertEquals(listOf(second.id), requests)
         assertTrue("Compatibility ✓" in buttons())
@@ -262,6 +283,7 @@ class UpNextPlaybackTest {
     @Test fun originalOnlyPersistsAndStillAllowsManualConversion() {
         controller.compatibility = { _, _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
         open(first)
+        controller.showAdvanced(true)
         tap("Auto fallback")
         assertFalse(PlaybackDefaults(activity).autoFallback)
         engines.single().onFailed(PlaybackFailure.DECODER)
@@ -302,8 +324,9 @@ class UpNextPlaybackTest {
         engines.single().onTime(120_000, 3_600_000, false)
         engines.single().onFailed(PlaybackFailure.DECODER)
         settle { engines.size == 2 }
+        controller.showAdvanced(true)
         assertEquals(listOf(first.id), opened)
-        assertTrue(shown().any { it.startsWith("Media3 couldn't decode the original file, so the server is converting it.") })
+        assertTrue(shown().any { it.startsWith("Jellyfin is converting this video") })
         assertTrue(buttons().contains("Compatibility ✓"))
 
         // The converted stream failing too ends with the usual message, not another retry.
@@ -312,7 +335,7 @@ class UpNextPlaybackTest {
         Thread.sleep(50)
         idle()
         assertEquals(2, engines.size)
-        assertTrue(shown().any { it.startsWith("The headset couldn't play the server's compatibility stream") })
+        assertTrue(shown().any { it.startsWith("Couldn't play this video.") })
     }
 
     @Test fun stoppingBeforeTheFallbackCancelsIt() {
@@ -330,6 +353,7 @@ class UpNextPlaybackTest {
     @Test fun aCancelledFallbackCanStillHappenLater() {
         controller.compatibility = { _, _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
         open(first)
+        controller.showAdvanced(true)
         // Switching player before the fallback runs cancels it...
         engines.single().onFailed(PlaybackFailure.DECODER)
         tap("mpv")
@@ -346,17 +370,18 @@ class UpNextPlaybackTest {
     @Test fun theFallbackExplanationSurvivesARestart() {
         controller.compatibility = { _, _, _ -> java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8" }
         open(first)
+        controller.showAdvanced(true)
         tap("mpv")
         engines.last().onFailed(PlaybackFailure.DECODER)
         settle { engines.size == 3 }
         // mpv's own replacement start (after it releases the surface) takes this same path.
         tap("mpv")
         settle { engines.size == 4 }
-        assertTrue(shown().any { it.startsWith("mpv couldn't decode the original file") })
+        assertTrue(shown().any { it.startsWith("Jellyfin is converting this video") })
         // Turning Compatibility off clears it.
         tap("Compatibility ✓")
         settle { engines.size == 5 }
-        assertFalse(shown().any { it.contains("so the server is converting it") })
+        assertFalse(shown().any { it.contains("Jellyfin is converting this video") })
     }
 
     @Test fun aFallbackWhileFocusIsAwayWaitsForPlay() {
@@ -368,8 +393,10 @@ class UpNextPlaybackTest {
         Thread.sleep(50)
         idle()
         assertEquals(1, engines.size)
-        assertTrue(shown().any { it.startsWith("Media3 couldn't decode the original file") })
+        assertTrue(shown().any { it.startsWith("Jellyfin is converting this video") })
+        controller.showAdvanced(true)
         assertTrue(buttons().contains("Compatibility ✓"))
+        controller.showAdvanced(false)
         controller.quickToggle()
         // quickToggle only acts on a launched engine; the Play button starts the converted stream.
         views().filterIsInstance<Button>().single { it.contentDescription == "Play" }.performClick()
@@ -384,6 +411,7 @@ class UpNextPlaybackTest {
             java.io.Closeable {} to "http://127.0.0.1:9/stream/master.m3u8"
         }
         open(first)
+        controller.showAdvanced(true)
         // The original plays as it is, so there's no quality to pick.
         assertFalse(buttons().any { it.startsWith("Converted:") })
         tap("Compatibility")
@@ -419,6 +447,7 @@ class UpNextPlaybackTest {
         open(first)
         settle { engines.size == 1 }
         assertEquals(listOf(first.id), asked)
+        controller.showAdvanced(true)
         assertEquals(listOf(first.id), opened)
         assertTrue(buttons().contains("Compatibility ✓"))
         assertTrue(shown().any { it.startsWith("The headset can't decode this HEVC 10-bit HDR10 video in hardware") })
@@ -447,6 +476,7 @@ class UpNextPlaybackTest {
         open(second)
         settle { engines.size == 2 }
         assertFalse(buttons().contains("Compatibility ✓"))
+        controller.showAdvanced(true)
         // Once the server converts, or the viewer insists on the original, the limit is off.
         tap("Compatibility")
         settle { engines.size == 3 }
@@ -555,6 +585,12 @@ class UpNextPlaybackTest {
         open(first)
         engines.single().onTime(6_000, 3_600_000, false)
         snapshot("skip-intro")
+        controller.compact(false)
+        snapshot("playback-basic")
+        controller.showAdvanced(true)
+        snapshot("playback-advanced")
+        controller.showAdvanced(false)
+        controller.compact(true)
         engines.single().onEnded()
         snapshot("up-next")
         controller.compact(false)

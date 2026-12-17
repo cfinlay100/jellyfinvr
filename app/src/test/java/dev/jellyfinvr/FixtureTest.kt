@@ -19,6 +19,20 @@ class FixtureTest {
         val a = api.login("tester", requireNotNull(System.getenv("JVR_FIXTURE_PASSWORD")))
         val http = OkHttpClient.Builder().followRedirects(false).build()
         try {
+            val music = MusicClient(a)
+            assertTrue(music.hasMusic())
+            val album = music.albums(0, 10).items.single { it.name == "Transit" }
+            val tracks = music.tracks(album.id)
+            assertEquals(listOf("Note 1", "Note 2"), tracks.map { it.name })
+            for (track in tracks) {
+                val stream = music.stream(track.id)
+                assertFalse(stream.url.toString().contains(a.token))
+                http.newCall(stream).execute().use { response ->
+                    assertEquals(200, response.code)
+                    assertTrue(response.header("Content-Type").orEmpty().startsWith("audio/"))
+                    assertTrue(response.body!!.source().request(4096))
+                }
+            }
             val movie = api.list(a, "movies").single { it.name == "Signal" }
             val cache = java.nio.file.Files.createTempDirectory("subtitle-test").toFile()
             try {

@@ -58,6 +58,24 @@ class CinemaStageTest {
         assertTrue(scene.live.isEmpty())
     }
 
+    @Test fun orbitReplacesEveryWallAndHoldsStillThroughResizingAndRecline() {
+        assertTrue(stage.show(default))
+        assertTrue(stage.show(default, 65, orbit = true))
+        assertTrue(scene.shows(OrbitRoom.parts(65)))
+        val sky = scene.live.toMap()
+        scene.updates.clear()
+        for (layout in listOf(bed, big, default)) {
+            assertTrue(stage.show(layout, 65, orbit = true))
+            assertEquals(sky, scene.live)
+        }
+        assertTrue(scene.updates.isEmpty())
+        assertTrue(stage.show(default, 5, orbit = true))
+        assertEquals(sky.keys, scene.live.keys)
+        assertTrue(scene.live.all { (id, part) -> part.gain < sky.getValue(id).gain })
+        assertTrue(stage.show(default))
+        assertTrue(scene.shows(CinemaRoom.parts(default)))
+    }
+
     @Test fun unchangedRoomIsNotTouched() {
         stage.show(default)
         val spawned = scene.spawns
