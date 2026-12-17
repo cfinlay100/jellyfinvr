@@ -43,6 +43,7 @@ internal object PlaybackNegotiation {
         val path: ServerPath = ServerPath.COMPATIBILITY,
         val video: String? = null,
         val audio: String? = null,
+        val sourceLabel: String? = null,
     )
 
     /**
@@ -252,7 +253,6 @@ internal object PlaybackNegotiation {
             throw IOException("Unexpected transcoding URL")
         }
         val session = response.optString("PlaySessionId", "").takeIf { it.matches(Regex("[A-Za-z0-9._-]{1,128}")) }
-        if (path == ServerPath.COMPATIBILITY) return Session(master, session)
         val streams = source.optJSONArray("MediaStreams")
             ?.let { list -> (0 until list.length()).mapNotNull(list::optJSONObject) }.orEmpty()
         val video = streams.firstOrNull { it.optString("Type") == "Video" }
@@ -264,6 +264,12 @@ internal object PlaybackNegotiation {
         val reasons = master.queryParameter("TranscodeReasons").orEmpty().split(',').map { it.trim() }
         val videoCodec = codec(video)
         val audioCodec = codec(audio)
+        // Only fixed codec names and numeric fields may reach the diagnostics panel.
+        val sourceLabel = video?.let {
+            val size = videoStats(it.optInt("Width"), it.optInt("Height"), it.optDouble("BitRate"))
+            "Original ${MediaNames.codec(videoCodec) ?: "—"} · $size · audio ${MediaNames.codec(audioCodec) ?: "—"}"
+        }
+        if (path == ServerPath.COMPATIBILITY) return Session(master, session, sourceLabel = sourceLabel)
         if (video != null && (videoCodec == null || videoCodec !in COPY_VIDEO.split(',') ||
                 reasons.any { it.startsWith("Video") || it in VIDEO_REASONS })) {
             throw PathRefused(path, Refusal.VIDEO)
@@ -271,7 +277,7 @@ internal object PlaybackNegotiation {
         if (path == ServerPath.REMUX && audio != null && (audioCodec == null || audioCodec !in COPY_AUDIO.split(','))) {
             throw PathRefused(path, Refusal.AUDIO)
         }
-        return Session(withoutEncodeLimits(master), session, path, videoCodec, audioCodec)
+        return Session(withoutEncodeLimits(master), session, path, videoCodec, audioCodec, sourceLabel)
     }
 
     private fun withoutEncodeLimits(url: HttpUrl): HttpUrl {

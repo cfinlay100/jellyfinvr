@@ -88,6 +88,14 @@ class VideoTimingTest {
         assertTrue(estimate(24.0, 120).isEmpty())
     }
 
+    @Test fun twoShortBlocksAgreeOnFilmAndTvRatesWithMatroskaRounding() {
+        for (fps in listOf(24000.0 / 1001, 24.0, 25.0, 30.0, 60.0)) {
+            val estimator = FrameRateEstimator(window = 60)
+            val measured = (0..120).mapNotNull { estimator.add(Math.round(it * 1000.0 / fps) * 1000) }
+            assertEquals(listOf(fps.toFloat(), fps.toFloat()), measured)
+        }
+    }
+
     @Test fun estimatorCountsDroppedFramesAsGapsAndRestartsAfterSeeks() {
         assertEquals(listOf(24000f / 1001), estimate(24000.0 / 1001, 170) { it % 7 == 3 }.take(1))
         val estimator = FrameRateEstimator(window = 4)

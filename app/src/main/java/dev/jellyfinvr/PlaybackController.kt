@@ -114,7 +114,6 @@ class PlaybackController(private val activity: Activity) {
     private var engine: Engine? = null
     private var stream: Closeable? = null
     private var screen: Surface? = null
-    internal val videoSurface get() = screen
     private var closed = false
     private var releasing = false
     private var pendingStart: Boolean? = null
@@ -126,6 +125,7 @@ class PlaybackController(private val activity: Activity) {
     private var selection: Selection? = null
     private var mpvPreferred = false
     var onFrameRate: (Float) -> Unit = {}
+    internal var displayHz: () -> Float? = { null }
     private var fps = 0f
     private var path = ServerPath.COMPATIBILITY
     private lateinit var paths: LinearLayout
@@ -239,7 +239,7 @@ class PlaybackController(private val activity: Activity) {
         typeface = DeckStyle.REGULAR
         setTextColor(DeckStyle.MUTED)
         setPadding(dp(8), dp(6), dp(8), 0)
-        maxLines = 7
+        maxLines = 9
         text = "Preparing video surface…"
     }
 
@@ -734,6 +734,7 @@ class PlaybackController(private val activity: Activity) {
                     else -> {
                         opening = false
                         stream = opened.first
+                        (stream as? CompatibilityStream)?.media3Timing = !useMpv
                         launch(useMpv, Uri.parse(url), target, item, current)
                     }
                 }
@@ -743,7 +744,14 @@ class PlaybackController(private val activity: Activity) {
 
     private fun launch(useMpv: Boolean, source: Uri, target: Surface, item: Selection?, current: Int) {
         val name = engineName(useMpv)
-        val update: (String) -> Unit = { if (current == generation) status.text = "$name · $it" }
+        val update: (String) -> Unit = { message ->
+            if (current == generation) {
+                val hz = runCatching(displayHz).getOrNull()?.takeIf { it.isFinite() && it > 0f }
+                val display = hz?.let { " · " + it.toString().removeSuffix(".0") + " Hz" }.orEmpty()
+                val original = (stream as? CompatibilityStream)?.sourceLabel?.let { "$it\n" }.orEmpty()
+                status.text = "$original$name$display · $message"
+            }
+        }
         val captions: (List<Cue>) -> Unit = { if (current == generation) onSubtitle(it) }
         hardwareOnly = item != null && compatibility != null && when {
             compat -> path != ServerPath.COMPATIBILITY
@@ -848,6 +856,7 @@ class PlaybackController(private val activity: Activity) {
                 }
                 fellBackFor = item.title.id
                 compat = true
+                if (reason == PlaybackFailure.AUDIO) path = ServerPath.AUDIO_ONLY
                 fallbackNotice = PlaybackUi.fallbackMessage(reason, useMpv)
                 if (autoplayHeld) {
                     // Focus went elsewhere (the system menu): get ready, but wait for Play.
@@ -1396,6 +1405,8 @@ internal object PlaybackUi {
 
     fun fallbackMessage(reason: PlaybackFailure, mpv: Boolean): String {
         val player = if (mpv) "mpv" else "Media3"
+        if (reason == PlaybackFailure.AUDIO)
+            return "$player couldn't decode the soundtrack. Trying Convert audio to keep the original video."
         val why = if (reason == PlaybackFailure.DECODER) "couldn't decode the original file" else "stopped with an error"
         return "$player $why, so the server is converting it. Turn Compatibility off to try the original again."
     }
@@ -1412,6 +1423,10 @@ internal object PlaybackUi {
             PlaybackFailure.DECODER ->
                 if (compatibility) "The headset couldn't play the server's compatibility stream with $player. Try $other."
                 else "$player can't decode this video on the headset. $next"
+            PlaybackFailure.AUDIO -> {
+                val options = if (library && compatibilityAvailable) "Try $other or Convert audio." else "Try $other."
+                "$player can't decode any soundtrack. $options"
+            }
             PlaybackFailure.SOURCE ->
                 "Couldn't load the video. Check the network and the Jellyfin server, then start a player again."
             PlaybackFailure.OTHER -> "Playback stopped with an error in $player. $next"

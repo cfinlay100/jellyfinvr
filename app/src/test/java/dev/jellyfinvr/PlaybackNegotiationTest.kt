@@ -107,6 +107,19 @@ class PlaybackNegotiationTest {
             JSONObject().put("TranscodingUrl", url).put("MediaStreams", streams)))
     }
 
+    @Test fun sourceLabelUsesSelectedAudioAndOnlyKnownNamesAndNumbers() {
+        val answer = copyAnswer("HEVC", "truehd")
+        answer.getJSONArray("MediaSources").getJSONObject(0).getJSONArray("MediaStreams")
+            .getJSONObject(0).put("Width", 3840).put("Height", 2160).put("BitRate", 70000000)
+        for (path in listOf(ServerPath.COMPATIBILITY, ServerPath.AUDIO_ONLY)) {
+            val label = PlaybackNegotiation.session(answer, base, item, path).sourceLabel
+            assertEquals("Original hevc · 3840×2160 · video 70.00 Mbps · audio truehd", label)
+        }
+        val unknown = PlaybackNegotiation.session(copyAnswer("https://example", "TOKEN"), base, item)
+        assertEquals("Original other · — · video — · audio other", unknown.sourceLabel)
+        assertNull(PlaybackNegotiation.session(copyAnswer(null, null), base, item).sourceLabel)
+    }
+
     @Test fun copySessionDropsEncodeLimitsAndRemembersCodecs() {
         val session = PlaybackNegotiation.session(copyAnswer("HEVC", "ac3"), base, item, ServerPath.REMUX)
         assertEquals("https://media.example/jf/videos/$item/master.m3u8?DeviceId=d&VideoCodec=h264,hevc&AudioStreamIndex=2" +

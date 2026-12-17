@@ -168,9 +168,8 @@ class Media3Engine(
     }
 
     override fun onTracksChanged(tracks: Tracks) {
-        // Without a usable video decoder Media3 quietly plays audio only; say so instead.
-        val video = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
-        if (video.isNotEmpty() && video.none { it.isSupported(true) }) fail(PlaybackFailure.DECODER)
+        if (closed) return
+        missingDecoder(tracks)?.let(::fail)
         // An empty list means nothing has loaded yet (or the source went away), not "no tracks".
         if (!closed && !tracks.isEmpty) onTracks(media3Tracks(tracks))
     }
@@ -371,7 +370,8 @@ class Media3Engine(
     private inner class FrameObserver : VideoFrameMetadataListener {
         @Volatile private var generation = 0
         private var seen = -1
-        private val estimator = FrameRateEstimator()
+        // Two 60-frame blocks give a film-rate MKV a chance to match before the first seek.
+        private val estimator = FrameRateEstimator(window = 60)
         private var lastFormat: MediaFormat? = null
         val pacing = FramePacing()
         @Volatile var periodNs: Double? = null
@@ -574,7 +574,7 @@ internal fun media3Tracks(tracks: Tracks): TrackList {
                 isDefault = format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
                 isForced = format.selectionFlags and C.SELECTION_FLAG_FORCED != 0,
                 hearingImpaired = format.roleFlags and C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND != 0,
-                external = kind == TrackKind.SUBTITLE && format.id?.startsWith("external-") == true,
+                external = kind == TrackKind.SUBTITLE && format.id?.substringAfter(':')?.startsWith("external-") == true,
                 supported = group.isTrackSupported(index),
                 selected = group.isTrackSelected(index),
             )
@@ -613,4 +613,18 @@ internal fun failureOf(errorCode: Int): PlaybackFailure = when (errorCode) {
     in 2000..2999 -> PlaybackFailure.SOURCE
     in 3000..5999 -> PlaybackFailure.DECODER
     else -> PlaybackFailure.OTHER
+}
+
+/** A video-only file is valid. A movie whose only soundtrack is unsupported would play silently. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun missingDecoder(tracks: Tracks): PlaybackFailure? {
+    fun unavailable(type: Int): Boolean {
+        val groups = tracks.groups.filter { it.type == type }
+        return groups.isNotEmpty() && groups.none { it.isSupported(true) }
+    }
+    return when {
+        unavailable(C.TRACK_TYPE_VIDEO) -> PlaybackFailure.DECODER
+        unavailable(C.TRACK_TYPE_AUDIO) -> PlaybackFailure.AUDIO
+        else -> null
+    }
 }

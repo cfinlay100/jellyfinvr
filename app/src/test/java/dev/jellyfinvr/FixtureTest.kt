@@ -9,7 +9,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.util.UUID
 
-/** Opt-in only. Use a disposable loopback fixture (scripts/fixture.py) with three synthetic films and two episodes. */
+/** Opt-in only. Use a disposable loopback fixture (scripts/fixture.py) with synthetic films and two episodes. */
 class FixtureTest {
     @Test fun accountLibraryOriginalStreamAndResume() {
         val port = System.getenv("JVR_FIXTURE_PORT")?.toIntOrNull()
@@ -24,7 +24,9 @@ class FixtureTest {
             try {
                 ExternalSubtitles(cache).use { sidecars ->
                     val files = sidecars.load(api, a, movie.id)
-                    assertTrue("Expected Signal subtitle", files.any { it.file.readText().contains("Signal test subtitle") })
+                    assertEquals("SRT, WebVTT, ASS and SSA sidecars", 4, files.size)
+                    assertEquals(4, files.map { it.language }.distinct().size)
+                    assertTrue(files.all { it.file.readText().contains("test subtitle") })
                 }
                 assertFalse(cache.walk().any { it.isFile })
             } finally {
@@ -106,9 +108,17 @@ class FixtureTest {
             }
             // Remux and audio conversion copy the video; the server's own report has to say so.
             val films = api.list(a, "movies").associateBy { it.name }
+            val main10 = HardwareDecoders(listOf(HardwareDecoders.Codec("hevc", 3840, 2160, true)))
+            fun negotiate(title: String) = PlaybackNegotiation.decision(api.playbackInfo(a,
+                films.getValue(title).id, PlaybackNegotiation.directRequest(a.userId, main10)))
+            assertEquals(PlaybackNegotiation.Decision.Original, negotiate("Prism"))
+            assertTrue("PQ should go to the server", negotiate("Range") is PlaybackNegotiation.Decision.Convert)
+            assertTrue("HLG should go to the server", negotiate("Broadcast") is PlaybackNegotiation.Decision.Convert)
             fun copied(title: String, path: ServerPath): PlaybackNegotiation.Transcoding =
                 CompatibilityStream(a, films.getValue(title).id, path = path).use { source ->
+                    source.media3Timing = true
                     source.prepare()
+                    assertTrue(source.sourceLabel?.startsWith("Original ") == true)
                     val master = source.url.toHttpUrl()
                     val text = { url: okhttp3.HttpUrl -> http.newCall(Request.Builder().url(url).build()).execute().use {
                         assertEquals("$title $path $url", 200, it.code)
@@ -136,6 +146,13 @@ class FixtureTest {
                 assertFalse(it.audioDirect)
                 assertEquals("hevc", it.videoCodec)
                 assertEquals("aac", it.audioCodec)
+            }
+            for (title in listOf("Audio", "Core", "Plus", "Lossless", "Voice", "Stereo")) {
+                val info = copied(title, ServerPath.AUDIO_ONLY)
+                assertTrue(title, info.videoDirect)
+                assertFalse(title, info.audioDirect)
+                assertEquals(title, "h264", info.videoCodec)
+                assertEquals(title, "aac", info.audioCodec)
             }
             // MPEG-4 video can only be encoded: both copy paths refuse before anything starts.
             for (path in listOf(ServerPath.REMUX, ServerPath.AUDIO_ONLY)) {

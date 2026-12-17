@@ -13,6 +13,7 @@ android {
     compileSdk = 36
     defaultConfig {
         applicationId = "dev.jellyfinvr"
+        testInstrumentationRunner = "dev.jellyfinvr.QuestChecks"
         minSdk = 34
         targetSdk = 34
         versionCode = 1

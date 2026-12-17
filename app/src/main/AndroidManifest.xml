@@ -21,6 +21,8 @@
   <application
     android:allowBackup="false"
     android:label="JellyfinVR"
+    android:icon="@mipmap/ic_launcher"
+    android:roundIcon="@mipmap/ic_launcher"
     android:usesCleartextTraffic="true">
 
     <meta-data android:name="com.oculus.supportedDevices" android:value="all" />

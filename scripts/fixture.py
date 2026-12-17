@@ -2,7 +2,7 @@
 """Run FixtureTest against a disposable loopback Jellyfin container.
 
 The container uses a pinned local image, a random loopback port, no host
-volumes and no outbound DNS. It holds three synthetic films and two synthetic
+volumes and no outbound DNS. It holds synthetic films and two synthetic
 episodes, a random throwaway password, and is removed when the script exits.
 Signal is H.264 + AAC without a recorded stream bitrate, Prism HEVC 10-bit +
 AC3 5.1 and Relic MPEG-4 + DTS 5.1, so the server's remux, audio-only and
@@ -69,6 +69,41 @@ mkdir -p "/media/Movies/Prism (2024)" "/media/Movies/Relic (2023)"
 printf '<movie><title>Prism</title><year>2024</year></movie>' > "/media/Movies/Prism (2024)/Prism (2024).nfo"
 printf '<movie><title>Relic</title><year>2023</year></movie>' > "/media/Movies/Relic (2023)/Relic (2023).nfo"
 cp "/media/Movies/Signal (2025)/Signal (2025).mkv" "/media/Shows/Orbit/Season 01/Orbit S01E02.mkv"
+"""
+# Keep each soundtrack on its own movie so Jellyfin cannot pick a different default.
+AUDIO_CASES = {"Audio": "truehd", "Core": "dca", "Plus": "eac3", "Lossless": "flac", "Voice": "libopus", "Stereo": "libmp3lame"}
+for title, encoder in AUDIO_CASES.items():
+    MEDIA += f"""
+mkdir -p "/media/Movies/{title}"
+printf '<movie><title>{title}</title></movie>' > "/media/Movies/{title}/{title}.nfo"
+{FFMPEG} -nostdin -loglevel error -i "/media/Movies/Signal (2025)/Signal (2025).mkv" \
+  -f lavfi -i sine=frequency=440:sample_rate=48000 -map 0:v -map 1:a -map_chapters -1 \
+  -t 35 -c:v copy -c:a {encoder} -strict -2 -ac {2 if encoder == "libmp3lame" else 6} "/media/Movies/{title}/{title}.mkv"
+"""
+
+MEDIA += f"""
+cd "/media/Movies/Signal (2025)"
+{FFMPEG} -nostdin -loglevel error -i 'Signal (2025).en.srt' 'Signal (2025).fr.vtt'
+{FFMPEG} -nostdin -loglevel error -i 'Signal (2025).en.srt' 'Signal (2025).de.ass'
+cat > 'Signal (2025).es.ssa' <<'SUB'
+[Script Info]
+ScriptType: v4.00
+[V4 Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, TertiaryColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, AlphaLevel, Encoding
+Style: Default,Arial,24,16777215,65535,65535,0,0,0,1,2,0,2,10,10,10,0,1
+[Events]
+Format: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: Marked=0,0:00:01.00,0:00:04.00,Default,,0,0,0,,SSA test subtitle
+SUB
+"""
+# Metadata-only variants test the server's range decision, never visual tone mapping.
+for title, transfer, code in (("Range", "smpte2084", 16), ("Broadcast", "arib-std-b67", 18)):
+    MEDIA += f"""
+mkdir -p /media/Movies/{title}
+printf '<movie><title>{title}</title></movie>' > /media/Movies/{title}/{title}.nfo
+{FFMPEG} -nostdin -loglevel error -i "/media/Movies/Prism (2024)/Prism (2024).mkv" \
+  -c copy -bsf:v hevc_metadata=colour_primaries=9:transfer_characteristics={code}:matrix_coefficients=9 \
+  -color_primaries bt2020 -color_trc {transfer} -colorspace bt2020nc /media/Movies/{title}/{title}.mkv
 """
 QUIET_LIBRARY = {
     "EnableInternetProviders": False,
@@ -164,7 +199,7 @@ def scanned(server):
     tasks = server.call("/ScheduledTasks?isHidden=false")
     busy = any(task["State"] != "Idle" for task in tasks
                if task.get("Key") == "RefreshLibrary")
-    films = {("Movie", name) for name in ("Signal", "Prism", "Relic")}
+    films = {("Movie", name) for name in ("Signal", "Prism", "Relic", "Range", "Broadcast", *AUDIO_CASES)}
     return films <= found and ("Series", "Orbit") in found \
         and sum(kind == "Episode" for kind, _ in found) >= 2 and not busy
 
