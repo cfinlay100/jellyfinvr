@@ -1,0 +1,52 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;width:2560px;height:1440px;overflow:hidden;background:#000}
+.abs{position:absolute}
+.panel{position:absolute;border-radius:28px;overflow:hidden;box-shadow:0 40px 120px rgba(0,0,0,.6),0 0 0 2px rgba(255,255,255,.06)}
+.panel img{display:block;width:100%}
+.screen{position:absolute;background:url(still.svg) center/cover;border-radius:6px}
+.bar{position:absolute;border-radius:26px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.6)}
+.bar img{display:block;width:100%;margin-top:var(--crop)}
+.stage{position:absolute;inset:0;perspective:1400px;perspective-origin:50% 45%}
+</style></head><body><div id="root"></div>
+<script>
+const s=new URLSearchParams(location.search).get('s'),root=document.getElementById('root');
+const bar=(x,y,w)=>{const h=w*(237-62)/1200;return `<div class="bar" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;--crop:-${w*62/1200}px"><img src="a/compact.png"></div>`};
+const scenes={
+cinema:`
+<div class="abs" style="inset:0;background:#120406"></div>
+<div class="stage">
+ <div class="abs" style="left:-600px;right:-600px;top:-900px;height:1200px;background:url(a/room_coffer.jpg) 0 0/420px;transform:translateZ(-900px) rotateX(-72deg);transform-origin:bottom;filter:brightness(.5)"></div>
+ <div class="abs" style="left:-1200px;top:-300px;width:1600px;height:2000px;background:url(a/room_damask.jpg) 0 0/400px;transform:rotateY(62deg);transform-origin:right;filter:brightness(.35)"></div>
+ <div class="abs" style="right:-1200px;top:-300px;width:1600px;height:2000px;background:url(a/room_damask.jpg) 0 0/400px;transform:rotateY(-62deg);transform-origin:left;filter:brightness(.35)"></div>
+</div>
+<div class="abs" style="left:300px;top:120px;width:1960px;height:120px;background:url(a/room_frieze.jpg) center/auto 120px repeat-x;filter:brightness(.75)"></div>
+<div class="abs" style="left:300px;top:240px;width:300px;height:900px;background:url(a/room_velvet.jpg) center/300px 900px;filter:brightness(.7)"></div>
+<div class="abs" style="right:300px;top:240px;width:300px;height:900px;background:url(a/room_velvet.jpg) center/300px 900px;filter:brightness(.7)"></div>
+<div class="abs" style="left:300px;top:240px;width:1960px;height:90px;background:url(a/room_velvet.jpg) center/400px 90px;filter:brightness(.6)"></div>
+<div class="screen" style="left:600px;top:330px;width:1360px;height:765px;box-shadow:0 0 160px rgba(255,190,130,.35)"></div>
+<div class="abs" style="left:0;right:0;top:1150px;bottom:0;background:url(a/room_carpet.jpg) 0 0/260px;filter:brightness(.35)"></div>
+${[...Array(9)].map((_,i)=>`<div class="abs" style="left:${-60+i*300}px;top:1190px;width:270px;height:330px;border-radius:60px 60px 10px 10px;background:url(a/room_seat.jpg) center/cover;filter:brightness(.55);box-shadow:0 -10px 40px rgba(0,0,0,.6)"></div>`).join('')}
+${bar(830,1010,900)}`,
+orbit:`
+<div class="abs" style="inset:0;background:url(a/room_galaxy.jpg) center/cover"></div>
+<div class="abs" style="left:-420px;top:640px;width:1300px;height:1300px;background:url(a/room_earth.jpg) center/cover;border-radius:50%;"></div>
+<div class="abs" style="left:120px;top:80px;width:380px;height:380px;background:url(a/room_saturn.jpg) center/cover;border-radius:50%;opacity:.9;mask-image:radial-gradient(closest-side,#000 70%,transparent)"></div>
+<div class="screen" style="left:700px;top:230px;width:1560px;height:878px;box-shadow:0 0 120px rgba(120,160,255,.35);transform:perspective(2600px) rotateY(-4deg)"></div>
+${bar(1030,1150,900)}`,
+void:`
+<div class="abs" style="inset:0;background:radial-gradient(ellipse at 40% 45%,#141a2c,#05060a 70%)"></div>
+<div class="screen" style="left:180px;top:250px;width:1500px;height:844px;box-shadow:0 0 140px rgba(255,180,120,.25)"></div>
+<div class="panel" style="left:1720px;top:360px;width:800px"><img src="a/listening.png"></div>
+${bar(480,1140,900)}`,
+home:`
+<div class="abs" style="inset:0;background:url(still.svg) center/cover;filter:blur(40px) brightness(.35) saturate(.7);transform:scale(1.1)"></div>
+<div class="panel" style="left:330px;top:120px;width:1900px"><img src="a/library-home.png"></div><div class="abs" style="left:calc(330px + 268px * 1900 / 1200);top:calc(120px + 184px * 1900 / 1200);width:calc(104px * 1900 / 1200);height:calc(156px * 1900 / 1200);background:url(still.svg) 30% center/auto 100%;filter:hue-rotate(200deg) saturate(1.2);border-radius:4px"></div><div class="abs" style="left:calc(330px + 268px * 1900 / 1200);top:calc(120px + 410px * 1900 / 1200);width:calc(104px * 1900 / 1200);height:calc(156px * 1900 / 1200);background:url(still.svg) 70% center/auto 100%;filter:hue-rotate(80deg);border-radius:4px"></div><div class="abs" style="left:calc(330px + 272px * 1900 / 1200);top:calc(120px + 640px * 1900 / 1200);width:calc(170px * 1900 / 1200);height:calc(64px * 1900 / 1200);background:url(still.svg) center 40%/cover;filter:hue-rotate(320deg);border-radius:4px"></div>`,
+picture:`
+<div class="abs" style="inset:0;background:url(a/room_galaxy.jpg) center/cover;filter:brightness(.8)"></div>
+<div class="abs" style="right:-260px;top:700px;width:1100px;height:1100px;background:url(a/room_saturn.jpg) center/cover;border-radius:50%;mask-image:radial-gradient(closest-side,#000 75%,transparent)"></div>
+<div class="screen" style="left:120px;top:200px;width:1440px;height:810px;filter:contrast(1.08) saturate(1.15);box-shadow:0 0 120px rgba(255,180,120,.25)"></div>
+<div class="panel" style="left:1620px;top:330px;width:860px"><img src="a/picture.png"></div>
+${bar(380,1060,900)}`
+};
+root.innerHTML=scenes[s];
+</script></body></html>

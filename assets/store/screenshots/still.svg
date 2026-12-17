@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900">
+<defs>
+<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b2a5a"/><stop offset=".45" stop-color="#e0766a"/><stop offset=".62" stop-color="#ffc27a"/></linearGradient>
+<radialGradient id="sun" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#fff6d8"/><stop offset=".35" stop-color="#ffd38a"/><stop offset="1" stop-color="#ffd38a" stop-opacity="0"/></radialGradient>
+<linearGradient id="lake" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f0a070"/><stop offset="1" stop-color="#1a2240"/></linearGradient>
+</defs>
+<rect width="1600" height="900" fill="url(#sky)"/>
+<circle cx="980" cy="520" r="260" fill="url(#sun)"/>
+<circle cx="980" cy="520" r="62" fill="#fff3d0"/>
+<path d="M0 560 L180 400 L300 470 L470 330 L640 480 L760 420 L900 520 L1060 380 L1200 470 L1380 340 L1600 500 L1600 600 L0 600Z" fill="#5a3a5e"/>
+<path d="M0 600 L140 500 L330 560 L520 450 L700 560 L880 500 L1100 580 L1300 470 L1600 560 L1600 640 L0 640Z" fill="#33244a"/>
+<rect y="620" width="1600" height="280" fill="url(#lake)"/>
+<rect x="900" y="625" width="160" height="6" fill="#fff3d0" opacity=".7"/><rect x="870" y="660" width="220" height="5" fill="#ffe0a8" opacity=".5"/><rect x="920" y="700" width="120" height="4" fill="#ffe0a8" opacity=".35"/>
+<path d="M0 760 Q200 700 420 760 L420 900 L0 900Z" fill="#120f22"/><path d="M1600 740 Q1380 690 1150 780 L1150 900 L1600 900Z" fill="#120f22"/>
+<path d="M240 720 L262 640 L284 720Z M300 730 L318 670 L336 730Z M1320 720 L1346 620 L1372 720Z M1400 730 L1420 660 L1440 730Z" fill="#0c0a18"/>
+</svg>
